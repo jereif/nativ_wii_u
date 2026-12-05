@@ -1,0 +1,40 @@
+# Dumps de juegos, firmware, toolchains y entornos virtuales (NUNCA subir)
+nativ/dump/
+nativ/.venv/
+nativ/toolchain/
+nativ/build/
+nativ-wiiu/build/
+dump/
+.venv/
+toolchain/
+
+# Artefactos compilados y logs
+**/__pycache__/
+*.o
+*.a
+*.orig
+*.elf
+*.rpx
+*.rpl
+*.img
+*.vfc
+*.log
+*.exe
+*.dll
+*.so
+*.so.*
+*.dylib
+*.PUP
+*.pup
+*.self
+*.suprx
+*.psarc
+*.psp2arc
+*.zip
+*.tar.gz
+*.tar.xz
+*.7z
+
+# Sistema / IDE
+.DS_Store
+Thumbs.db

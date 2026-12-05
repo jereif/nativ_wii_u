@@ -1,0 +1,77 @@
+#!/bin/sh
+# runtime/platform/wiiu/build.sh <recomp dir> <out.rpx>: a game's recompiled C (game*.c, mod_*.c) and the part of the
+# runtime that runs on the Wii U so far (the core: kernel, memory, files, the C library; graphics, audio, input and
+# networking are stubs.c's), compiled with devkitPPC and linked by wut into an RPX. Objects are kept per directory
+# (<recomp dir>/obj_wiiu) and rebuilt when their source is newer. NATIV_WIIU_JOBS: parallel compiles (default 8).
+set -e
+RT=$(cd "$(dirname "$0")/../.." && pwd); ROOT=$(cd "$RT/.." && pwd)
+RECOMP=$(cd "$1" && pwd); OUT=$2
+DKP_POSIX=${DKP_POSIX:-/c/devkitPro/opt/devkitpro}
+export DEVKITPRO=${DEVKITPRO:-C:/devkitPro/opt/devkitpro}
+CC="$DKP_POSIX/devkitPPC/bin/powerpc-eabi-gcc"; CXX="$DKP_POSIX/devkitPPC/bin/powerpc-eabi-g++"
+# the GX2 backend's shader chain: SPIRV-Cross (its PowerPC build: nativ-wiiu/tools/build_spirv_cross.sh) and CafeGLSL
+NWU=${NATIV_WIIU_DIR:-$(cd "$ROOT/../nativ-wiiu" && pwd)}
+SPVC="$NWU/third_party/spirv-cross/SPIRV-Cross-vulkan-sdk-1.4.363.0"; SPVC_LIB="$NWU/build/spirv-cross-ppc/libspirv-cross.a"
+CAFE="$NWU/third_party/cafeglsl/wiiu-ppc/cafeglsl-1.0.0-rc1-wiiu-ppc"
+ELF2RPL="$DKP_POSIX/tools/bin/elf2rpl"
+# NATIV_LTO=1 (2026-12-01): the game's parts compiled to GIMPLE and optimised together at the link (-flto): a call across parts, or to a
+# function of the same part GCC left as a call, can be inlined, and the registers a call wrote to the Cpu and its callee read back
+# need not go through memory. Its own object folder, so the usual build stays as it was
+LTOF=""; LTOL=""; OBJN=obj_wiiu
+if [ "${NATIV_LTO:-0}" = 1 ]; then LTOF="-flto=${NATIV_LTO_JOBS:-16} -fno-fat-lto-objects"; LTOL="-flto=${NATIV_LTO_JOBS:-16} -O2 -flto-partition=balanced"; OBJN=obj_wiiu_lto; fi
+# NATIV_BOUNDS=1 (2026-12-03): every guest access checked against the window (rt.h RECOMP_WIIU_BOUNDS), its own objects
+if [ "${NATIV_BOUNDS:-0}" = 1 ]; then OBJN=${OBJN}_bounds; fi
+# NATIV_COVER=1 (2026-12-04): each game function logs its first run (rt.h RECOMP_COVER, stubs.c wiiu_cover_scan), its own objects
+COVERF=""; if [ "${NATIV_COVER:-0}" = 1 ]; then OBJN=${OBJN}_cover; COVERF="-DRECOMP_COVER"; fi
+OBJ="$RECOMP/$OBJN"; mkdir -p "$OBJ/rt" "$OBJ/game" "$OBJ/zlib"
+ARCH="-mcpu=750 -meabi -mhard-float"
+# (2026-12-04) the Espresso's stwcx. erratum: espresso_as.py puts a dcbst before every stwcx. the compiler emits (NATIV_ESPRESSO_FIX=0: not)
+if [ "${NATIV_ESPRESSO_FIX:-1}" = 1 ]; then ARCH="$ARCH -wrapper python,$(cygpath -m "$RT/platform/wiiu/espresso_as.py" 2>/dev/null || echo "$RT/platform/wiiu/espresso_as.py")"; fi
+BOUNDSF=""; if [ "${NATIV_BOUNDS:-0}" = 1 ]; then BOUNDSF="-DRECOMP_WIIU_BOUNDS"; fi
+COMMON="$ARCH -O2 -ffp-contract=off -fno-strict-aliasing -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ $BOUNDSF $COVERF -I$DKP_POSIX/wut/include"   # (-DRECOMP_FPROF: the game-code profiler, rt.h ENTER: on for a profile, off for play)
+INC=""; for d in core gfx audio media input net ui platform debug; do INC="$INC -I$RT/$d"; done
+RTFLAGS="$COMMON -w -I$SPVC -I$CAFE/include -include $RT/platform/wiiu/wiiu_compat.h $INC -I$ROOT/recompiler -I$ROOT -I$ROOT/toolchain/zlib-src -D_POSIX_THREAD_SAFE_FUNCTIONS"
+GAMEFLAGS="$COMMON -w -I$ROOT/recompiler -I$RECOMP $LTOF"
+JOBS=${NATIV_WIIU_JOBS:-8}
+# the sound (NGS mixer, ATRAC9 decoder): -O3 and fused multiply-adds (fmadd) -- its float math needn't match the Vita bit for bit
+FASTF="-O3 -ffp-contract=fast"
+
+compile() {   # flags src obj
+	if [ ! -f "$3" ] || [ "$2" -nt "$3" ] || [ "$ROOT/recompiler/rt.h" -nt "$3" ]; then echo "$CC $1 -c $2 -o $3"; fi
+}
+{
+	for s in main hle libc io sysmem kernel settings fios psarc trophy apputil metrics; do compile "$RTFLAGS" "$RT/core/$s.c" "$OBJ/rt/$s.o"; done
+	compile "$RTFLAGS" "$RT/platform/wiiu/platform_wiiu.c" "$OBJ/rt/platform_wiiu.o"
+	compile "$RTFLAGS" "$RT/platform/wiiu/stubs.c" "$OBJ/rt/stubs.o"
+	compile "$RTFLAGS" "$RT/platform/wiiu/sync_wiiu.c" "$OBJ/rt/sync_wiiu.o"
+	compile "$RTFLAGS" "$RT/platform/wiiu/udplog_wiiu.c" "$OBJ/rt/udplog_wiiu.o"
+	compile "$RTFLAGS" "$RT/platform/wiiu/fsio_wiiu.c" "$OBJ/rt/fsio_wiiu.o"
+	compile "$RTFLAGS" "$RT/platform/wiiu/fsa_direct_wiiu.c" "$OBJ/rt/fsa_direct_wiiu.o"
+	compile "$RTFLAGS" "$RT/platform/wiiu/audio_wiiu.c" "$OBJ/rt/audio_wiiu.o"
+	compile "$RTFLAGS" "$RT/platform/wiiu/input_wiiu.c" "$OBJ/rt/input_wiiu.o"
+	compile "$RTFLAGS" "$RT/input/motion.c" "$OBJ/rt/motion.o"
+	compile "$RTFLAGS" "$RT/gfx/display.c" "$OBJ/rt/display.o"
+	compile "$RTFLAGS" "$RT/gfx/gpu.c" "$OBJ/rt/gpu.o"
+	compile "$RTFLAGS" "$RT/gfx/gxm_sony.c" "$OBJ/rt/gxm_sony.o"
+	compile "$RTFLAGS" "$RT/platform/wiiu/gfx_gpu_stub.c" "$OBJ/rt/gfx_gpu_stub.o"
+	compile "$RTFLAGS -O3" "$RT/platform/wiiu/gfx_gx2.c" "$OBJ/rt/gfx_gx2.o"   # (-O3: the graphics worker, the busiest thread)
+	if [ ! -f "$OBJ/rt/gfx_gx2_gfd.o" ] || [ "$RT/platform/wiiu/gfx_gx2_gfd.cpp" -nt "$OBJ/rt/gfx_gx2_gfd.o" ]; then echo "$CXX $COMMON -std=c++17 -I$CAFE/include -c $RT/platform/wiiu/gfx_gx2_gfd.cpp -o $OBJ/rt/gfx_gx2_gfd.o"; fi   # (the shader cache's GFD writer: C++)
+	for s in gfx_dispatch gfx_soft usse usse_spirv; do compile "$RTFLAGS -O3" "$RT/gfx/$s.c" "$OBJ/rt/$s.o"; done   # (-O3: the secondary programs' interpreter and the vertex packer run on the graphics worker)   # (the software renderer, RECOMP_GFX=soft; its decoders and packer serve the GX2 backend too)
+	compile "$RTFLAGS" "$RT/platform/wiiu/present_wiiu.c" "$OBJ/rt/present_wiiu.o"
+	compile "$RTFLAGS $FASTF" "$RT/audio/ngs.c" "$OBJ/rt/ngs.o"
+	mkdir -p "$OBJ/at9"; for s in "$ROOT"/third_party/libatrac9/*.c; do compile "$COMMON -w $FASTF" "$s" "$OBJ/at9/$(basename "${s%.c}").o"; done
+	for s in adler32 crc32 inffast inflate inftrees zutil uncompr; do compile "$COMMON -w" "$ROOT/toolchain/zlib-src/$s.c" "$OBJ/zlib/$s.o"; done
+	for s in "$RECOMP"/game*.c "$RECOMP"/mod_*.c; do compile "$GAMEFLAGS" "$s" "$OBJ/game/$(basename "${s%.c}").o"; done
+} > "$OBJ/jobs.txt"
+n=$(wc -l < "$OBJ/jobs.txt"); echo "wiiu: $n files to compile"
+if [ "$n" -gt 0 ]; then
+	# (each line one compile; a failure stops the build after the running ones finish)
+	tr '\n' '\0' < "$OBJ/jobs.txt" | xargs -0 -P "$JOBS" -I{} sh -c '{} || { echo "FAILED: {}" >&2; exit 255; }'
+fi
+# newlib's locks and condition variables on OSMutex/OSCondition (sync_wiiu.c: Cemu's OSFastCond_Wait loses a wake-up)
+WRAP=""; for f in lock_acquire lock_try_acquire lock_release lock_close lock_acquire_recursive lock_try_acquire_recursive lock_release_recursive lock_close_recursive cond_signal cond_broadcast cond_close cond_wait cond_wait_recursive; do WRAP="$WRAP -Wl,--wrap=__syscall_$f"; done
+# the system's file calls, all made by one thread of ours off core 2 (fsio_wiiu.c)
+for f in ChangeDir ChangeMode CloseDir CloseFile FlushFile GetDeviceInfo GetFreeSpaceSize GetStat GetStatFile MakeDir OpenDir OpenFileEx ReadDir ReadFile Remove Rename RewindDir SetPosFile TruncateFile WriteFile; do WRAP="$WRAP -Wl,--wrap=FSA$f"; done
+"$CXX" $ARCH $LTOL $WRAP -specs="$DEVKITPRO/wut/share/wut.specs" "$OBJ"/rt/*.o "$OBJ"/zlib/*.o "$OBJ"/at9/*.o "$OBJ"/game/*.o "$SPVC_LIB" "$CAFE/lib/libcafeglsl.a" -L"$DKP_POSIX/wut/lib" -lwut -lstdc++ -lm -o "${OUT%.rpx}.elf"
+"$ELF2RPL" "${OUT%.rpx}.elf" "$OUT"
+echo "built $OUT"
