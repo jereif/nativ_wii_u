@@ -45,6 +45,7 @@ ORDERED_LOADS = [True]   # --unordered-loads clears it
 # recompiled function is a C function, and Sony's longjmp, recompiled, could only return to its caller
 # (every Lua error crashed: Lua 5.1 raises them with longjmp; 2026-10-13)
 SETJMP_STUBS = set()
+INLINE_STUBS = {}   # stub addr -> import name for pure hot imports inlined directly without RSO/RSI or recomp_call_external
 
 
 # Decoded instructions, as the translator reads them. Every function's decode is kept to the end (the passes below look
@@ -754,6 +755,18 @@ class Fn:
             return [f"{lr}fn_{t:08x}(c); if (__builtin_expect(c->stop, 0)) return;"]
         if t in SETJMP_STUBS:   # 0 now; a guest longjmp to this buffer comes back here with its value
             return [f"c->r[14] = 0x{nxt | self.tbit:x}u; {{ RecompJmp *rj = recomp_setjmp_begin(c); if (!_setjmp(rj->host)) c->r[0] = 0; }} if (__builtin_expect(c->stop, 0)) return;"]
+        if t in INLINE_STUBS:
+            nm = INLINE_STUBS[t]
+            if nm == "memcpy":
+                return [f"{lr}{{ if (c->r[2]) memcpy(G(c->r[0]), G(c->r[1]), c->r[2]); }}"]
+            if nm == "memmove":
+                return [f"{lr}{{ if (c->r[2]) memmove(G(c->r[0]), G(c->r[1]), c->r[2]); }}"]
+            if nm in ("memset", "sceClibMemset"):
+                return [f"{lr}{{ if (c->r[2]) memset(G(c->r[0]), (int)(c->r[1] & 0xffu), c->r[2]); }}"]
+            if nm == "sceKernelGetProcessTimeWide":
+                return [f"{lr}{{ uint64_t _t = guest_time_us(); c->r[0] = (uint32_t)_t; c->r[1] = (uint32_t)(_t >> 32); }}"]
+            if nm == "sceKernelGetProcessTimeLow":
+                return [f"{lr}c->r[0] = (uint32_t)guest_time_us();"]
         return [f"{lr}recomp_call_external(c, 0x{target:x}u); if (__builtin_expect(c->stop, 0)) return;"]
 
     def branch(self, i, mn, ops):
@@ -1880,6 +1893,7 @@ VFP_MAX_CALLS = 16
 _CALLOUT = re.compile(r"\bfn_[0-9a-f]{8}\(c\);|(?<![\w.])f\(c\);|\brecomp_call_external\(c, |\brecomp_ihook_\w+\(c, |recomp_setjmp_begin\(c\)")
 _ABI_INDIRECT = re.compile(r"if \(f\) \{ RSO f\(c\); RSI \}")   # (an indirect call to a guest function, after _CALLS: --abi-indirect)
 _ABI_CALL = re.compile(r"\{ RSO (fn_([0-9a-f]{8})\(c\);) RSI \}")   # (a direct call, after _CALLS: --abi-calls)
+_ABI_EXT = re.compile(r"\{ RSO (recomp_call_external\(c, [^;]*\);) RSI \}")   # (an external import call: obeys AAPCS)
 _CALLS = [   # (the statement that calls out, as the emitter writes it; its replacement around RSO/RSI)
     (re.compile(r"\b(fn_[0-9a-f]{8}\(c\);)"), r"{ RSO \1 RSI }"),
     (re.compile(r"(?<![\w.])(f\(c\);)"), r"{ RSO \1 RSI }"),
@@ -1926,6 +1940,7 @@ def reg_locals(lines, head):
         soc = " ".join([f"c->r[{n}] = gr{n};" for n in cu] + ([f"c->{f} = F.{f};" for f in "nzcv"] if flags else []) + [f"c->vfp.d[{k}] = V.d[{k}];" for k in cv])
         sic = " ".join([f"gr{n} = c->r[{n}];" for n in cu_in] + ([f"F.{f} = c->{f};" for f in "nzcv"] if flags else []) + [f"V.d[{k}] = c->vfp.d[{k}];" for k in cv])
         body = [_ABI_CALL.sub(lambda m: f"{{ RSOC {m.group(1)} RSIC }}" if ABI_SAFE.get(int(m.group(2), 16)) else m.group(0), l) for l in body]
+        body = [_ABI_EXT.sub(r"{ RSOC \1 RSIC }", l) for l in body]
         if ABI_INDIRECT[0]: body = [_ABI_INDIRECT.sub("if (f) { RSOC f(c); RSIC }", l) for l in body]
     so = " ".join([f"c->r[{n}] = gr{n};" for n in used] + ([f"c->{f} = F.{f};" for f in "nzcv"] if flags else []) + [f"c->vfp.d[{k}] = V.d[{k}];" for k in vd])
     si = " ".join([f"gr{n} = c->r[{n}];" for n in used] + ([f"F.{f} = c->{f};" for f in "nzcv"] if flags else []) + [f"V.d[{k}] = c->vfp.d[{k}];" for k in vd])
@@ -2010,6 +2025,7 @@ def main():
     entries = [e for e in entries if e not in stubs]
     bodies = [b for b in bodies if b[0] not in stubs]
     SETJMP_STUBS.update(a for a in stubs if names[a] in ("setjmp", "_setjmp"))
+    INLINE_STUBS.update({a: names[a] for a in stubs if names[a] in ("memcpy", "memmove", "memset", "sceClibMemset", "sceKernelGetProcessTimeWide", "sceKernelGetProcessTimeLow")})
     eset, chunks, fspans = set(entries), {}, {}
 
     def decode(spans, arm_mode):

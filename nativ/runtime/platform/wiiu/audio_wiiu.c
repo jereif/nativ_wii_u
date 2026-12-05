@@ -99,12 +99,16 @@ void audio_output(int dev, const void *buf, uint32_t bytes) {
 		if (pp != d->last_play) { d->last_play = pp; d->last_move = now; if (d->said_stuck) { fprintf(stderr, "wiiu audio: port %d moving again\n", dev); d->said_stuck = 0; } }
 		else if (now - d->last_move > 500 && !d->said_stuck) { d->said_stuck = 1; fprintf(stderr, "wiiu audio: port %d voice stuck at %u for %u ms (running %d/%d)\n", dev, pp, (unsigned)(now - d->last_move), AXIsVoiceRunning(d->voice[0]), AXIsVoiceRunning(d->voice[1])); }
 	}
-	if (d->playing) {   /* a steady distance: after an underrun or a pile-up, back to the cushion, over silence */
-		const uint32_t dist = (d->write_pos + RING - play_pos(d)) % RING;
+	if (d->playing) {   /* a steady distance: after an underrun or a pile-up, back to the cushion, zeroing only the gap */
+		const uint32_t pp = play_pos(d);
+		const uint32_t dist = (d->write_pos + RING - pp) % RING;
 		if (dist < d->cushion / 8 || dist > RING / 2) {
 			if (++d->resets <= 20 || d->resets % 100 == 0) fprintf(stderr, "wiiu audio: port %d ring reset #%u (%s, distance %u)\n", dev, d->resets, dist > RING / 2 ? "pile-up" : "underrun", dist);
-			for (int c = 0; c < 2; c++) { memset(d->ring[c], 0, RING * 2); DCFlushRange(d->ring[c], RING * 2); }
-			d->write_pos = (play_pos(d) + d->cushion) % RING;
+			for (int c = 0; c < 2; c++) {
+				if (pp + d->cushion <= RING) { memset(d->ring[c] + pp, 0, d->cushion * 2); DCFlushRange(d->ring[c] + pp, d->cushion * 2); }
+				else { const uint32_t h = RING - pp, t = d->cushion - h; memset(d->ring[c] + pp, 0, h * 2); memset(d->ring[c], 0, t * 2); DCFlushRange(d->ring[c] + pp, h * 2); DCFlushRange(d->ring[c], t * 2); }
+			}
+			d->write_pos = (pp + d->cushion) % RING;
 		}
 	}
 	const uint8_t *p = (const uint8_t *)buf;

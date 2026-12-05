@@ -579,6 +579,13 @@ void audio_wait_guest_at(uint64_t *vnext, uint32_t i, uint64_t len) {   /* (vnex
 	if (b) sched_block_end();
 }
 static void audio_wait_guest(uint32_t i, uint64_t len) { audio_wait_guest_at(&port_vnext[i], i, len); }
+static int audio_realtime(void) {
+#ifdef __WIIU__
+	static int v = -1; if (v < 0) { const char *e = getenv("NATIV_AUDIO_REALTIME"); v = !(e && !strcmp(e, "0")); } return v;
+#else
+	return 0;
+#endif
+}
 static void h_audio_output(Cpu *c) {   /* (port, buffer) */
 	uint32_t i = A0 - 1;
 	if (i >= 8 || !port_len[i]) { RET(0x80260003u); return; }
@@ -602,7 +609,7 @@ static void h_audio_output(Cpu *c) {   /* (port, buffer) */
 #undef tmpn
 			}
 		}
-		if (clock_fixed()) audio_wait_guest(i, (uint64_t)port_len[i] * 1000000 / port_freq[i]);
+		if (clock_fixed() && !audio_realtime()) audio_wait_guest(i, (uint64_t)port_len[i] * 1000000 / port_freq[i]);
 		RET(result); return;
 	}
 	if (getenv("RECOMP_AUDIO_STATS") && A1) {   /* how loud the buffers are (silent while NGS is missing?) */
@@ -637,7 +644,7 @@ static void h_audio_rest(Cpu *c) {
 	uint32_t i = A0 - 1;
 	if (i >= 8 || !port_len[i]) { RET(0x80260003u); return; }
 	uint64_t rest;
-	if (clock_fixed()) { uint64_t now = guest_vblank_us(); rest = port_vnext[i] > now ? (port_vnext[i] - now) * port_freq[i] / 1000000 : 0; }
+	if (clock_fixed() && !audio_realtime()) { uint64_t now = guest_vblank_us(); rest = port_vnext[i] > now ? (port_vnext[i] - now) * port_freq[i] / 1000000 : 0; }
 	else if (port_dev[i]) rest = (uint64_t)audio_rest_bytes(port_dev[i]) / (port_ch[i] * 2);
 	else { uint64_t t = now_us(); rest = port_next[i] > t ? (port_next[i] - t) * port_freq[i] / 1000000 : 0; }
 	if (rest > 2ull * port_len[i]) rest = 2ull * port_len[i];

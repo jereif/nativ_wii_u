@@ -53,9 +53,9 @@ static int wiiu_thread_entry(int argc, void *argv) {
 }
 static void thr_remove(OSThread *t);
 static void wiiu_thread_dealloc(OSThread *t, void *stack) { thr_remove(t); free(t); free(stack); }
-static int wiiu_thread_start_p(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask, int prio);
+int wiiu_thread_start_p(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask, int prio);
 int wiiu_thread_start(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask) { return wiiu_thread_start_p(fn, arg, stack, mask, 16); }
-static int wiiu_thread_start_p(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask, int prio) {
+int wiiu_thread_start_p(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask, int prio) {
 	stack = (stack + 15u) & ~(size_t)15u;
 	OSThread *t = (OSThread *)memalign(16, sizeof(OSThread));
 	uint8_t *st = (uint8_t *)memalign(16, stack);
@@ -181,7 +181,7 @@ static void *fprof_thread(void *a) {
 	}
 	return 0;
 }
-static int wiiu_thread_start_p(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask, int prio);
+int wiiu_thread_start_p(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask, int prio);
 #ifdef RECOMP_FPROF
 static void fprof_start(void) { const char *e = getenv("NATIV_PROF"); if (e && atoi(e) > 0) wiiu_thread_start_p(fprof_thread, 0, 64u << 10, 6u, 12); }
 #else
@@ -217,10 +217,10 @@ void window_run(void *(*fn)(void *), void *arg) {
 	const char *g = getenv("RECOMP_GFX"); const int soft = g && !strcmp(g, "soft");   /* RECOMP_GFX=soft: the software renderer, as before the GX2 backend */
 	if (!soft) { extern void gx2_backend_init(void); gx2_backend_init(); }
 	{ const char *e = getenv("NATIV_AUDIO_OFF"); if (!(e && *e == '1')) { extern void audio_wiiu_init(void); audio_wiiu_init(); } }   /* (AX on this thread, core 1: audio_wiiu.c) */
-	/* (the guest's main thread: the deepest recompiled frames; core 0 to itself) */
-	if (wiiu_thread_start(game_thread, 0, (getenv("RECOMP_MAIN_STACK_KB") ? (size_t)atoi(getenv("RECOMP_MAIN_STACK_KB")) : 8192u) << 10,
-	                      wiiu_core_mask("NATIV_CORE_GAME", 1u))) { fprintf(stderr, "wiiu: can't start the game's thread\n"); return; }
-	if (!soft) wiiu_thread_start_p(watch_thread, 0, 256u << 10, 7u, 10);   /* (above the game's threads, 16: a freeze with every core busy left no STALL report and the log's last 1-2 s unwritten, 2026-12-01) */
+	/* (the guest's main thread: the deepest recompiled frames; core 0 to itself, prio 12 above Render's 16 so Render only uses core 0 when main blocks) */
+	if (wiiu_thread_start_p(game_thread, 0, (getenv("RECOMP_MAIN_STACK_KB") ? (size_t)atoi(getenv("RECOMP_MAIN_STACK_KB")) : 8192u) << 10,
+	                        wiiu_core_mask("NATIV_CORE_GAME", 1u), 12)) { fprintf(stderr, "wiiu: can't start the game's thread\n"); return; }
+	if (!soft) wiiu_thread_start_p(watch_thread, 0, 256u << 10, 7u, 8);   /* (above the game's threads and audio: a freeze with every core busy left no STALL report and the log's last 1-2 s unwritten, 2026-12-01) */
 	fprof_start();   /* (NATIV_PROF: the game's code by function in the profile) */
 	extern void wiiu_watchdog_tick(void);
 	if (soft)

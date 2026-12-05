@@ -81,6 +81,7 @@ extern uint8_t *recomp_mem;
 #endif
 /* provided by the host: a call to a guest address that isn't recompiled code (an import) */
 extern void recomp_call_external(Cpu *c, uint32_t addr);
+extern uint64_t guest_time_us(void);
 extern void recomp_unimplemented(Cpu *c, uint32_t addr);
 extern void recomp_missed_jump(Cpu *c, uint32_t addr, int thumb);   /* a computed jump to code the analysis never saw: recorded for the next build */
 extern GuestFn recomp_lookup(uint32_t addr);

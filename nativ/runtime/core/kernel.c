@@ -569,15 +569,20 @@ static void spawn(Thread *t, Cpu *n) {
 		 * The game's main thread has core 0 to itself (stubs.c); the rest go to NATIV_CORE_OTHER's cores (1 and 2), a Vita
 		 * core-0 thread to 1 */
 		extern uint32_t wiiu_core_mask(const char *env, uint32_t def);
-		extern int wiiu_thread_start(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask);
+		extern int wiiu_thread_start_p(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask, int prio);
 		const uint32_t other = wiiu_core_mask("NATIV_CORE_OTHER", 6u);
 		uint32_t m = (t->affinity >> 16) & 7;
 		if (m == 1u) m = 2u;
-		else if (m == 4u) m = wiiu_core_mask("NATIV_CORE_VITA2", 2u);   /* (2026-12-01: GoW's sound mixer, NGS ~50 ms a frame, is a Vita core-2 thread: on core 2 it shared the graphics worker's core, 60-75 ms busy; core 1 has room) */
+		else if (m == 4u) m = wiiu_core_mask("NATIV_CORE_VITA2", 2u);   /* (2026-12-01: GoW's sound mixer, NGS, on core 1) */
 		m = m && m != 7u ? m : other;
+		/* CafeOS priorities (lower = higher): audio/display (Vita prio < 120) at 11 so audio never starves behind Render on Core 1;
+		 * Render at 16 on cores 0+1+2 (main is prio 12 on Core 0, so Render uses Core 0 only while main is blocked);
+		 * background/particle/stream/IO threads at 18 so they never preempt audio, GX2 main (16), or Render (16). */
+		int cprio = t->prio < 120 ? 11 : 18;
+		if (!strcmp(t->name, "Render")) { cprio = 16; m = wiiu_core_mask("NATIV_CORE_RENDER", 7u); }
 		size_t ss = 0; pthread_attr_getstacksize(&at, &ss);
-		fprintf(stderr, "wiiu: thread '%s' priority %d, Vita affinity %#x -> Wii U cores mask %u\n", t->name, t->prio, (unsigned)t->affinity, (unsigned)m);
-		wiiu_thread_start(thread_main, t, ss, m);
+		fprintf(stderr, "wiiu: thread '%s' priority %d (CafeOS %d), Vita affinity %#x -> Wii U cores mask %u\n", t->name, t->prio, cprio, (unsigned)t->affinity, (unsigned)m);
+		wiiu_thread_start_p(thread_main, t, ss, m, cprio);
 	}
 #else
 	pthread_create(&t->th, &at, thread_main, t);

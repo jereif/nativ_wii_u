@@ -1682,10 +1682,10 @@ static void w_draw(const GfxDraw *d) {
 		fprintf(stderr, "    fSA:"); for (int q = 0; q < 16; q++) fprintf(stderr, " %08x", fdraw.sa[q].u); fprintf(stderr, "\n");
 	}
 	if (dbg_sync == 2) { DCFlushRange(r->data, r->data_size); if (r->wub) DCFlushRange(r->wub, r->wtex.surface.imageSize); }
-	else if (r->wub) {   /* (the window texture: only the bytes written) */
-		DCFlushRange(r->data, (uint32_t)((uint8_t *)r->wub - (uint8_t *)r->data));
-		DCFlushRange(r->wub, r->wused ? r->wused : 16u);
-	} else DCFlushRange(r->data, r->data_size);
+	else if (r->wub) {   /* single flush from r->data through used window bytes; push() issues the sync fence */
+		const uint32_t flen = (uint32_t)((uint8_t *)r->wub - (uint8_t *)r->data) + (r->wused ? r->wused : 16u);
+		DCFlushRangeNoSync(r->data, flen);
+	} else DCFlushRangeNoSync(r->data, r->data_size);
 	n_draws++; pg.draws++; f_out++; f_tris += ntri; if (vs->nldst) { f_skin++; f_skinv += nv; }
 	if (f_scenes && f_scenes <= 12) { f_sc[f_scenes - 1][1]++; if (vs->nldst) f_sc[f_scenes - 1][2] += nv; }
 	STAGE("draw: queue");
