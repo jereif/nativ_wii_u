@@ -751,10 +751,10 @@ class Fn:
         t = target & ~1
         lr = f"c->r[14] = 0x{nxt | self.tbit:x}u; " if link else ""
         if t in self.entries:
-            return [f"{lr}fn_{t:08x}(c); if (c->stop) return;"]
+            return [f"{lr}fn_{t:08x}(c); if (__builtin_expect(c->stop, 0)) return;"]
         if t in SETJMP_STUBS:   # 0 now; a guest longjmp to this buffer comes back here with its value
-            return [f"c->r[14] = 0x{nxt | self.tbit:x}u; {{ RecompJmp *rj = recomp_setjmp_begin(c); if (!_setjmp(rj->host)) c->r[0] = 0; }} if (c->stop) return;"]
-        return [f"{lr}recomp_call_external(c, 0x{target:x}u); if (c->stop) return;"]
+            return [f"c->r[14] = 0x{nxt | self.tbit:x}u; {{ RecompJmp *rj = recomp_setjmp_begin(c); if (!_setjmp(rj->host)) c->r[0] = 0; }} if (__builtin_expect(c->stop, 0)) return;"]
+        return [f"{lr}recomp_call_external(c, 0x{target:x}u); if (__builtin_expect(c->stop, 0)) return;"]
 
     def branch(self, i, mn, ops):
         nxt = i.address + i.size
@@ -783,7 +783,7 @@ class Fn:
                 r = self.r(ops[0].reg, i)
                 body = [f"{{ uint32_t t = {r};" + (f" c->r[14] = 0x{nxt | self.tbit:x}u;" if mn == "blx" else "")
                         + " GuestFn f = RECOMP_LOOKUP_IC(t & ~1u); if (f) f(c); else recomp_call_external(c, t); }",   # (rt.h: a cache at the site)
-                        "if (c->stop) return;"] + (["return;"] if mn == "bx" else [])
+                        "if (__builtin_expect(c->stop, 0)) return;"] + (["return;"] if mn == "bx" else [])
             return body if cc == 15 else [f"if (COND(c, {cc})) {{"] + body + ["}"]
         if mn in ("tbb", "tbh"):
             m = ops[0].mem
