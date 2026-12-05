@@ -361,12 +361,14 @@ typedef struct { uint32_t data, format, w, h, palette, sig; uint32_t checked; GX
 #define NTEX 1024
 static Tex texs[NTEX]; static int ntex, tex_next;
 static GX2Texture dummy_tex;
-static uint32_t tex_sig(const GfxTexture *t) {   /* 64 samples of 16 bytes over the texture's bytes, and its palette's first 64 */
+static uint32_t tex_sig(const GfxTexture *t) {   /* 16 samples of 16 bytes over the texture's bytes, and its palette's first 64 */
+	static uint32_t nsamp;
+	if (!nsamp) { const char *e = getenv("NATIV_GX2_TEX_SAMPLES"); int v = e && *e ? atoi(e) : 16; nsamp = (uint32_t)(v < 4 ? 4 : v > 64 ? 64 : v); }
 	uint32_t bpp = (uint32_t)gfx_texture_bpp(t), span = bpp ? bpp * t->width * t->height : (uint32_t)t->width * t->height;
 	if (!span) span = 16;
 	uint32_t h = 2166136261u;
-	for (uint32_t k = 0; k < 64; k++) {
-		uint32_t off = (uint32_t)((uint64_t)span * k / 64) & ~3u;
+	for (uint32_t k = 0; k < nsamp; k++) {
+		uint32_t off = (uint32_t)((uint64_t)span * k / nsamp) & ~3u;
 		for (int j = 0; j < 4; j++) h = (h ^ RD32(t->data + off + 4 * j)) * 16777619u;
 	}
 	if (t->palette) for (int j = 0; j < 16; j++) h = (h ^ RD32(t->palette + 4 * j)) * 16777619u;
@@ -506,7 +508,7 @@ static GX2TexClampMode clamp_mode(int m) { switch (m & 15) { case 0: case 4: ret
 /* ---------------------------------------------------------------- shaders */
 typedef struct Shader {
 	uint32_t hash, cube_mask; int is_frag;
-	uint32_t read[8]; uint8_t unit_of[256];   /* the SA entries the translation read (usse_spirv_sa_read), and their low bytes then */
+	uint32_t read[8]; uint8_t unit_of[256]; uint8_t read_idx[256]; uint16_t nread;   /* the SA entries the translation read (usse_spirv_sa_read), and their low bytes then */
 	int ok;
 	GX2VertexShader *vs; GX2PixelShader *ps; GX2FetchShader fs;
 	int nain, nsmp, smp_units[16], fetch, nldst, ldst_sa[8];
@@ -700,22 +702,32 @@ static int find_sampler(GX2SamplerVar *v, uint32_t n, int binding) {
 	for (uint32_t i = 0; i < n; i++) if (v[i].name && !strcmp(v[i].name, nm)) return (int)v[i].location;
 	return -1;
 }
-static Shader *get_shader(uint32_t addr, const UsseProgram *p, int is_frag, const UsseVertexLayout *vl, const UsseFragLayout *fl, const uint32_t sa_units[256], uint32_t cube_mask, const UsseVfLayout *vf, uint32_t vf_hash) {
+static Shader *get_shader(uint32_t addr, const UsseProgram *p, int is_frag, const UsseVertexLayout *vl, const UsseFragLayout *fl, const UsseDraw *draw, uint32_t cube_mask, const UsseVfLayout *vf, uint32_t vf_hash) {
 	uint32_t hash = usse_program_hash(p);
 	Shader **slot = &shaders[(hash ^ cube_mask * 31u ^ (uint32_t)is_frag ^ vf_hash * 2654435761u) % SHASH];
 	for (Shader *s = *slot; s; s = s->next) {
 		if (s->hash != hash || s->is_frag != is_frag || s->cube_mask != cube_mask || s->vf_hash != vf_hash) continue;
 		int same = 1;
-		for (int i = 0; i < 256 && same; i++) if ((s->read[i / 32] >> (i % 32) & 1) && s->unit_of[i] != (uint8_t)sa_units[i]) same = 0;
+		for (uint32_t k = 0; k < s->nread; k++) {
+			const uint32_t i = s->read_idx[k];
+			const uint8_t u = (uint8_t)(draw->sa_unit[i] ? draw->sa_unit[i] - 1u : draw->sa[i].u);
+			if (s->unit_of[i] != u) { same = 0; break; }
+		}
 		if (same) return s;
 	}
+	uint32_t sa_units[256];
+	for (int i = 0; i < 256; i++) sa_units[i] = draw->sa_unit[i] ? draw->sa_unit[i] - 1u : draw->sa[i].u;
 	Shader *s = (Shader *)calloc(1, sizeof *s);
 	s->hash = hash; s->is_frag = is_frag; s->cube_mask = cube_mask; s->vf_hash = vf_hash; s->next = *slot; *slot = s;
 	uint64_t t0 = plat_now_us();
 	int units[16] = {0}, nsmp = 0;
 	SpirvModule m = usse_spirv_translate(p, vl, fl, sa_units, 16, units, &nsmp, 0, cube_mask, 0, vf_hash ? vf : 0);
 	usse_spirv_sa_read(s->read);
-	for (int i = 0; i < 256; i++) s->unit_of[i] = (uint8_t)sa_units[i];
+	s->nread = 0;
+	for (int i = 0; i < 256; i++) {
+		s->unit_of[i] = (uint8_t)sa_units[i];
+		if (s->read[i / 32] >> (i % 32) & 1) s->read_idx[s->nread++] = (uint8_t)i;
+	}
 	if (!m.ok) { fprintf(stderr, "gx2: %s program %#x: not translated: %s\n", is_frag ? "fragment" : "vertex", addr, m.err); usse_spirv_free(&m); nshader_fail++; return s; }
 	s->nsmp = nsmp; memcpy(s->smp_units, units, sizeof units); s->fetch = m.frag_fetch; s->nldst = m.nldst_sa; memcpy(s->ldst_sa, m.ldst_sa, sizeof s->ldst_sa);
 	if (!is_frag) s->nain = (m.pa_words + 3) / 4;
@@ -1167,13 +1179,17 @@ static uint64_t vc_key(const GfxVertexPacker *pk, uint32_t vprog, uint32_t lo, u
 	return h;
 }
 static uint32_t vc_sig(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv) {
+	static uint32_t nsamp;
+	if (!nsamp) { const char *e = getenv("NATIV_GX2_VC_SAMPLES"); int v = e && *e ? atoi(e) : 8; nsamp = (uint32_t)(v < 2 ? 2 : v > 16 ? 16 : v); }
 	uint32_t h = 2166136261u;
+	uint32_t idx[16];
+	if (nv > 1) { const uint32_t d = nsamp - 1u; for (uint32_t k = 0; k < nsamp; k++) idx[k] = lo + (nv - 1u) * k / d; }
+	else { for (uint32_t k = 0; k < nsamp; k++) idx[k] = lo; }
 	for (int i = 0; i < pk->n; i++) {
 		const GfxPackAttr *a = &pk->a[i];
-		for (uint32_t k = 0; k < 16; k++) {   /* (16 samples an attribute: each a cache miss in guest memory) */
-			const uint32_t v = lo + (nv > 1 ? (nv - 1u) * k / 15u : 0);   /* (32-bit: nv <= 2^20) */
-			h = (h ^ RD32(a->base + v * a->stride)) * 16777619u;
-		}
+		const uint32_t base = a->base, stride = a->stride;
+		for (uint32_t k = 0; k < nsamp; k++)
+			h = (h ^ RD32(base + idx[k] * stride)) * 16777619u;
 	}
 	return h;
 }
@@ -1348,17 +1364,15 @@ static void w_draw(const GfxDraw *d) {
 	STAGE("draw: secondary programs");
 	if (usse_has_secondary(vp)) sec_run(vp, &vdraw, &scratch);
 	if (usse_has_secondary(fp)) sec_run(fp, &fdraw, &scratch);
-	static uint32_t fsa[256], vsa[256];
-	for (int i = 0; i < 256; i++) { fsa[i] = fdraw.sa_unit[i] ? fdraw.sa_unit[i] - 1u : fdraw.sa[i].u; vsa[i] = vdraw.sa_unit[i] ? vdraw.sa_unit[i] - 1u : vdraw.sa[i].u; }
 	uint32_t cube = 0, vcube = 0;
 	for (int i = 0; i < 16; i++) { if (d->tex[i].data && ((d->tex[i].u_mode >> 4) & 3) == 3) cube |= 1u << i; if (d->vtex[i].data && ((d->vtex[i].u_mode >> 4) & 3) == 3) vcube |= 1u << i; }
 	t1 = tnow(); pg.setup += t1 - t0; t0 = t1;
 	STAGE("draw: shaders");
 	/* the GPU-side vertex fetch (vfetch_on): the plan, so the vertex shader asked for is its variant */
 	static UsseVfLayout vfl; const uint32_t vfh = vfetch_on() ? vf_layout(d, vp, vl, usse_program_pa_words(vp), &vfl) : 0;
-	Shader *vs = get_shader(d->vprog, vp, 0, vl, 0, vsa, vcube, vfh ? &vfl : 0, vfh);
-	if (vfh && !vs->ok) { vf_why[3]++; vs = get_shader(d->vprog, vp, 0, vl, 0, vsa, vcube, 0, 0); }   /* (that variant failed: the records, as before) */
-	Shader *fs = get_shader(d->fprog, fp, 1, vl, fl, fsa, cube, 0, 0);
+	Shader *vs = get_shader(d->vprog, vp, 0, vl, 0, &vdraw, vcube, vfh ? &vfl : 0, vfh);
+	if (vfh && !vs->ok) { vf_why[3]++; vs = get_shader(d->vprog, vp, 0, vl, 0, &vdraw, vcube, 0, 0); }   /* (that variant failed: the records, as before) */
+	Shader *fs = get_shader(d->fprog, fp, 1, vl, fl, &fdraw, cube, 0, 0);
 	t1 = tnow(); pg.shader += t1 - t0; t0 = t1;
 	if (!vs->ok || !fs->ok) { n_skipped++; pg.skip[SKIP_SHADER]++; note_once("draw with a failed shader (left out)", vs->ok ? d->fprog : d->vprog, "vertex %#x %s, fragment %#x %s", d->vprog, vs->ok ? "ok" : "FAILED", d->fprog, fs->ok ? "ok" : "FAILED"); return; }
 	if (fs->nldst) { n_skipped++; pg.skip[SKIP_FLDST]++; note_once("fragment program reading a render target by LDST (not supported: left out)", d->fprog, "fragment %#x", d->fprog); return; }
@@ -1392,7 +1406,7 @@ static void w_draw(const GfxDraw *d) {
 	{ const uint64_t tx = tnow(); pg.ix_ic += tx - t0; }
 	VstPlan vst; vst.n = 0;
 	if (vs->vf_hash && !vst_plan(d, &vfl, lo, hi, &vst) && (vf_why[4]++, 1)) {   /* (a range the textures can't cover: the records) */
-		vs = get_shader(d->vprog, vp, 0, vl, 0, vsa, vcube, 0, 0);
+		vs = get_shader(d->vprog, vp, 0, vl, 0, &vdraw, vcube, 0, 0);
 		if (!vs->ok) { n_skipped++; pg.skip[SKIP_SHADER]++; return; }
 	}
 	const uint32_t nv = hi - lo + 1, npa = (uint32_t)usse_program_pa_words(vp), stride = 4u * (uint32_t)vs->nain * 4u;
@@ -1404,21 +1418,24 @@ static void w_draw(const GfxDraw *d) {
 	GfxVertexPacker pk; gfx_vertex_packer_init(&pk, d, vl, (int)npa);
 	VEntry *ve = 0; int vfill = 0;
 	if (vc_on() && nv >= VC_MIN && !pk.slow && !vs->cpu_pos && !vs->vf_hash) {
-		const uint64_t key = vc_key(&pk, d->vprog, lo, nv, stride); const uint32_t sig = vc_sig(&pk, lo, nv);
+		const uint64_t key = vc_key(&pk, d->vprog, lo, nv, stride);
 		int free_i = -1;
 		{ const int i = vcm_find(key); if (i >= 0) ve = &vc[i]; }
-		if (ve && ve->dyn) { ve->used = frame_no; ve = 0; }   /* (changes every frame: the arena, as before the cache) */
-		else if (ve && ve->sig == sig && ve->bytes == vbytes) { vc_hits++; ve->used = frame_no; }
-		else if (ve && ve->repacked + 1u >= frame_no && ve->repacked) { ve->dyn = 1; ve->used = frame_no; vc_retire(ve->buf, ve->bytes); ve->buf = (void *)1; ve->bytes = 0; ve = 0; }   /* (buf 1: kept as a marker, nothing to free) */
+		if (ve && ve->dyn) { ve->used = frame_no; ve = 0; }   /* (changes every frame: skip vc_sig, use the arena) */
 		else {
-			void *nb = MEMAllocFromDefaultHeapEx(vbytes, 256);
-			if (!nb) ve = 0;
+			const uint32_t sig = vc_sig(&pk, lo, nv);
+			if (ve && ve->sig == sig && ve->bytes == vbytes) { vc_hits++; ve->used = frame_no; }
+			else if (ve && ve->repacked + 1u >= frame_no && ve->repacked) { ve->dyn = 1; ve->used = frame_no; vc_retire(ve->buf, ve->bytes); ve->buf = (void *)1; ve->bytes = 0; ve = 0; }   /* (buf 1: kept as a marker, nothing to free) */
 			else {
-				int fresh = 0;
-				if (ve) { vc_retire(ve->buf, ve->bytes); vc_repacks++; ve->repacked = frame_no; }
-				else if ((free_i = vcm_alloc()) >= 0) { ve = &vc[free_i]; fresh = 1; }
-				if (!ve) { MEMFreeToDefaultHeap(nb); }
-				else { if (fresh) { ve->repacked = 0; ve->dyn = 0; } ve->key = key; ve->sig = sig; ve->bytes = vbytes; ve->buf = nb; ve->used = frame_no; vc_bytes += vbytes; vfill = 1; vc_misses++; if (fresh) vcm_put(key, free_i); }
+				void *nb = MEMAllocFromDefaultHeapEx(vbytes, 256);
+				if (!nb) ve = 0;
+				else {
+					int fresh = 0;
+					if (ve) { vc_retire(ve->buf, ve->bytes); vc_repacks++; ve->repacked = frame_no; }
+					else if ((free_i = vcm_alloc()) >= 0) { ve = &vc[free_i]; fresh = 1; }
+					if (!ve) { MEMFreeToDefaultHeap(nb); }
+					else { if (fresh) { ve->repacked = 0; ve->dyn = 0; } ve->key = key; ve->sig = sig; ve->bytes = vbytes; ve->buf = nb; ve->used = frame_no; vc_bytes += vbytes; vfill = 1; vc_misses++; if (fresh) vcm_put(key, free_i); }
+				}
 			}
 		}
 	}
@@ -1442,7 +1459,7 @@ static void w_draw(const GfxDraw *d) {
 	 * ~10 MB a frame of lines zeroed and written back, most of the "indices" time on the console, 2026-11-30) */
 	for (uint32_t o = 0; o < total - wbytes; o += 32) __asm__ volatile("dcbz 0,%0" :: "r"(mem + o) : "memory");
 	t1 = tnow(); pg.index += t1 - t0; t0 = t1;
-	DrawRec *r = (DrawRec *)mem; memset(r, 0, sizeof *r);
+	DrawRec *r = (DrawRec *)mem;   /* (already zeroed by dcbz above) */
 	uint8_t *p = mem + ((sizeof(DrawRec) + 255) & ~255u);
 	r->data = p; r->data_size = total - (uint32_t)(p - mem);
 	uint8_t *vcopy = 0;
@@ -1473,7 +1490,7 @@ static void w_draw(const GfxDraw *d) {
 			}
 			pg.vfd++;
 		} else if (!ve || vfill) {
-			for (uint32_t v = 0; v < nv; v++) { gfx_vertex_pack(&pk, lo + v, out + (size_t)v * wps); for (uint32_t k = npa; k < wps; k++) out[(size_t)v * wps + k] = 0; }
+			gfx_vertex_pack_range(&pk, lo, nv, out, wps, !ve);
 			if (ve) DCFlushRange(out, vbytes);
 			pg.verts += nv;
 		}
@@ -1525,18 +1542,27 @@ static void w_draw(const GfxDraw *d) {
 	}
 	t1 = tnow(); pg.tex += t1 - t0; t0 = t1;
 	STAGE("draw: uniforms");
-	/* the uniform blocks: built here, stored little-endian */
-	{	static UsseDrawUniforms vu, fu;
-		/* (the SA words go straight into the blocks, swapped, at the end; only the rest goes through vu/fu) */
-		memset((uint8_t *)&vu + sizeof vu.sa, 0, sizeof vu - sizeof vu.sa); memset((uint8_t *)&fu + sizeof fu.sa, 0, sizeof fu - sizeof fu.sa);
+	/* the uniform blocks: built directly into the already-dcbz-zeroed arena blocks, stored little-endian */
+	{	uint32_t *va = (uint32_t *)r->vub, *fa = (uint32_t *)r->fub;
+		#define UB_U(dst, fld, val) ((dst)[offsetof(UsseDrawUniforms, fld) / 4] = bswap((uint32_t)(val)))
+		#define UB_F(dst, fld, val) do { uint32_t _u; float _f = (val); memcpy(&_u, &_f, 4); (dst)[offsetof(UsseDrawUniforms, fld) / 4] = bswap(_u); } while (0)
+		for (uint32_t i = 0; i < 256; i++) va[i] = bswap(vdraw.sa[i].u);
+		for (uint32_t i = 0; i < 256; i++) fa[i] = bswap(fdraw.sa[i].u);
 		const int vz = d->viewport_set && !d->viewport_disabled;
-		vu.viewport_z[0] = fu.viewport_z[0] = vz ? d->vp_zoff : 0.0f; vu.viewport_z[1] = fu.viewport_z[1] = vz ? d->vp_zscale : 1.0f;
-		if (d->viewport_set && d->viewport_disabled) { vu.viewport_z[2] = 2.0f / (float)vw; vu.viewport_z[3] = 2.0f / (float)vh; }
-		vu.vfetch[3] = 0x3f800000u;
-		if (vs->vf_hash) { vu.vfetch[0] = 0; for (int st = 0; st < 16; st++) vu.stream[st][0] = vst.woff[st]; }   /* (indices rebased: the textures start at the draw's lowest vertex) */
-		fu.vfetch[2] = usse_spirv_vary_ncomp(vl, 0); fu.vfetch[3] = usse_spirv_vary_ncomp(vl, 1);
-		fu.tex_srgb[0] = srgb; vu.tex_srgb[0] = vsrgb;
-		for (int u = 0; u < 16; u++) { fu.lod_bias[u] = d->tex[u].data ? GFX_TEX_LOD_BIAS(d->tex[u].format) : 0.0f; vu.lod_bias[u] = d->vtex[u].data ? GFX_TEX_LOD_BIAS(d->vtex[u].format) : 0.0f; }
+		const float vz0 = vz ? d->vp_zoff : 0.0f, vz1 = vz ? d->vp_zscale : 1.0f;
+		UB_F(va, viewport_z[0], vz0); UB_F(fa, viewport_z[0], vz0);
+		UB_F(va, viewport_z[1], vz1); UB_F(fa, viewport_z[1], vz1);
+		if (d->viewport_set && d->viewport_disabled) { UB_F(va, viewport_z[2], 2.0f / (float)vw); UB_F(va, viewport_z[3], 2.0f / (float)vh); }
+		UB_U(va, vfetch[3], 0x3f800000u);
+		if (vs->vf_hash) { for (int st = 0; st < 16; st++) if (vst.woff[st]) UB_U(va, stream[st][0], vst.woff[st]); }
+		UB_U(fa, vfetch[2], usse_spirv_vary_ncomp(vl, 0)); UB_U(fa, vfetch[3], usse_spirv_vary_ncomp(vl, 1));
+		if (srgb) UB_U(fa, tex_srgb[0], srgb);
+		if (vsrgb) UB_U(va, tex_srgb[0], vsrgb);
+		for (int u = 0; u < 16; u++) {
+			if (d->tex[u].data) { const float b = GFX_TEX_LOD_BIAS(d->tex[u].format); if (b != 0.0f) UB_F(fa, lod_bias[u], b); }
+			if (d->vtex[u].data) { const float b = GFX_TEX_LOD_BIAS(d->vtex[u].format); if (b != 0.0f) UB_F(va, lod_bias[u], b); }
+		}
+		uint32_t win_base0 = 0, win_len0 = 0;
 		if (vs->nldst) {   /* the LDST windows: an equal share of the texture each, word w at texel w / 4 (row-major, the surface's pitch), component w % 4.
 			 * Texel 0 is a stamp, new every draw: Cemu tells a texture's new bytes from its old by a hash of the first word of every 16
 			 * bytes, checked once a frame (LatteTC_HasTextureChanged) -- bones that moved only in a texel's other three words came out of
@@ -1557,15 +1583,16 @@ static void w_draw(const GfxDraw *d) {
 			{ static uint32_t stamp; uint32_t *img = (uint32_t *)r->wtex.surface.image; img[0] = ++stamp; img[1] = img[2] = img[3] = 0; }
 			for (int k = 0; k < nwin; k++) {
 				uint32_t len = bases[k] > 0xFFFFFFFFu - share ? 0 : share;
-				vu.win[k][0] = bases[k]; vu.win[k][1] = len; vu.win[k][2] = 4u + (uint32_t)k * (share / 4); vu.win[k][3] = 0;
-				if (len) { const uint64_t tw = tnow(); win_copy(&r->wtex, vu.win[k][2], bases[k], len / 4); pg.win += tnow() - tw; pg.win_bytes += len; }
+				const uint32_t woff = 4u + (uint32_t)k * (share / 4);
+				UB_U(va, win[k][0], bases[k]); UB_U(va, win[k][1], len); UB_U(va, win[k][2], woff);
+				if (k == 0) { win_base0 = bases[k]; win_len0 = len; }
+				if (len) { const uint64_t tw = tnow(); win_copy(&r->wtex, woff, bases[k], len / 4); pg.win += tnow() - tw; pg.win_bytes += len; }
 				if (trace_on()) { fprintf(stderr, "    SA:"); for (int q = 0; q < 80; q++) if (vdraw.sa[q].u) fprintf(stderr, " %d=%#x", q, vdraw.sa[q].u); fprintf(stderr, "\n"); }
-				if (trace_on()) fprintf(stderr, "    window %d: SA%d = %#x, %u bytes at word %u (texture @%d): %08x %08x %08x %08x\n", k, vs->ldst_sa[k], bases[k], len, vu.win[k][2], vs->win_loc, RD32(bases[k]), RD32(bases[k] + 4), RD32(bases[k] + 8), RD32(bases[k] + 12));
+				if (trace_on()) fprintf(stderr, "    window %d: SA%d = %#x, %u bytes at word %u (texture @%d): %08x %08x %08x %08x\n", k, vs->ldst_sa[k], bases[k], len, woff, vs->win_loc, RD32(bases[k]), RD32(bases[k] + 4), RD32(bases[k] + 8), RD32(bases[k] + 12));
 			}
 		}
-		const uint32_t *a = (const uint32_t *)&vu, *b = (const uint32_t *)&fu; uint32_t *va = (uint32_t *)r->vub, *fa = (uint32_t *)r->fub;
-		for (uint32_t i = 0; i < 256; i++) { va[i] = bswap(vdraw.sa[i].u); fa[i] = bswap(fdraw.sa[i].u); }
-		for (uint32_t i = 256; i < ub / 4; i++) { va[i] = bswap(a[i]); fa[i] = bswap(b[i]); }
+		#undef UB_U
+		#undef UB_F
 		{	/* (diagnosis) NATIV_GX2_LDSTRANGE=n: every n frames, each windowed draw's load addresses (the interpreter, on up to 64 of its
 			 * vertices) against its windows -- a load outside reads 0 on the GPU */
 			static int every = -1; if (every < 0) { const char *e = getenv("NATIV_GX2_LDSTRANGE"); every = e ? atoi(e) : 0; }
@@ -1573,8 +1600,8 @@ static void w_draw(const GfxDraw *d) {
 				extern uint32_t usse_ldst_lo, usse_ldst_hi; static UsseDraw lvd; const uint32_t wps = stride / 4, step = nv > 64 ? nv / 64 : 1;
 				usse_ldst_lo = 0xFFFFFFFFu; usse_ldst_hi = 0;
 				for (uint32_t v = 0; v < nv; v += step) { float pos[4]; lvd = vdraw; gfx_vertex_position(vp, &lvd, d->vtex, (const uint32_t *)r->vbuf + (size_t)v * wps, (int)npa, pos); }
-				int in = 0; for (int k = 0; k < 8 && vu.win[k][1]; k++) if (usse_ldst_lo >= vu.win[k][0] && usse_ldst_hi <= vu.win[k][0] + vu.win[k][1]) in = 1;
-				fprintf(stderr, "gx2 ldst %u: v %#x verts %u reads %#x..%#x, window %#x +%u%s\n", frame_no, d->vprog, nv, usse_ldst_lo, usse_ldst_hi, vu.win[0][0], vu.win[0][1], in ? "" : "  <-- OUTSIDE");
+				int in = 0; for (int k = 0; k < 8; k++) { const uint32_t wb = bswap(va[offsetof(UsseDrawUniforms, win[k][0]) / 4]), wl = bswap(va[offsetof(UsseDrawUniforms, win[k][1]) / 4]); if (wl && usse_ldst_lo >= wb && usse_ldst_hi <= wb + wl) in = 1; }
+				fprintf(stderr, "gx2 ldst %u: v %#x verts %u reads %#x..%#x, window %#x +%u%s\n", frame_no, d->vprog, nv, usse_ldst_lo, usse_ldst_hi, win_base0, win_len0, in ? "" : "  <-- OUTSIDE");
 			}
 		}
 		{	/* (diagnosis) NATIV_GX2_DUMPDRAW=<vprog hex>:<frame>: that program's draws of that frame to <NATIV_GX2_DUMP or the SD>/draw_*.bin --
@@ -1589,8 +1616,9 @@ static void w_draw(const GfxDraw *d) {
 				FILE *f = fopen(path, "wb");
 				if (f) {
 					const uint32_t wps = stride / 4, hdr[6] = { 0x4e445257u, ub / 4, 256, nv, wps, (uint32_t)vs->nain };
-					for (int i = 0; i < 256; i++) vu.sa[i] = vdraw.sa[i].u;   /* (the dump's block whole: vu.sa isn't filled any more) */
-					fwrite(hdr, 4, 6, f); fwrite(&vu, 4, ub / 4, f);
+					static uint32_t vu_tmp[sizeof(UsseDrawUniforms) / 4];
+					for (uint32_t i = 0; i < ub / 4; i++) vu_tmp[i] = bswap(va[i]);
+					fwrite(hdr, 4, 6, f); fwrite(vu_tmp, 4, ub / 4, f);
 					const uint32_t *img = (const uint32_t *)r->wub; uint32_t tw[1024]; for (int i = 0; i < 1024; i++) tw[i] = img ? img[i] : 0;
 					fwrite(tw, 4, 1024, f);
 					fwrite(r->vbuf, 4, (size_t)nv * wps, f);

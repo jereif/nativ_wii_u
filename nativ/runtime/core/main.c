@@ -156,7 +156,7 @@ uint32_t guest_alloc(uint32_t size, uint32_t align) {
 
 #define RESOLVE_SLOTS 4096   /* (hle_resolve, below: each import stub resolved once) */
 /* calls: the import's calls through this stub (the summary's histogram adds them up by name), counted without host_lock */
-typedef struct { uint32_t addr; HleFn fn; uint32_t target; unsigned flags; int known; const char *name; uint64_t calls, us, us_was; } Resolved;   /* us: time in the import (import_profile_report) */
+typedef struct { uint32_t addr; HleFn fn; GuestFn gf; uint32_t target; unsigned flags; int known; const char *name; uint64_t calls, us, us_was; } Resolved;   /* us: time in the import (import_profile_report) */
 static Resolved resolved[RESOLVE_SLOTS];
 /* ---- calls out of recompiled code */
 typedef struct { const char *name; uint64_t n; } Count;
@@ -384,6 +384,9 @@ static int host_preferred(const char *n) {
 	static const char *const fast[] = {"memcpy", "memmove", "memset", "memcmp", "memchr", "strlen", "strnlen", "strcmp",
 		"strncmp", "strcpy", "strncpy", "strcat", "strncat", "strchr", "strrchr", "strstr", "sceClibMemcpy", "sceClibMemset",
 		"sceClibMemmove", "sceClibMemcmp", "sceClibStrcmp", "sceClibStrncmp", "sceClibStrnlen",
+		/* pure stateless libm (libc.c has Wii U double-precision safe implementations): skip recompiled mod_libc */
+		"fmodf", "fmod", "powf", "pow", "floorf", "floor", "ceilf", "rint", "fabsf", "sqrtf", "tanf", "atan2f", "atan2",
+		"expf", "exp2f", "fmaxf", "fminf", "ldexp", "ldexpf", "_Sinx", "_FSinx", "_FSin", "_Log", "_FLog", "fmaf",
 		/* libc's thread-local lookup walks the kernel's thread TLS layout (which it learns from
 		 * sceKernelGetModuleInfoByAddr at start-up); the host owns the threads and their TLS blocks,
 		 * so its own __tls_get_addr answers (Killzone keeps its per-thread Thread object there) */
@@ -417,21 +420,30 @@ static unsigned name_flags(const char *n) {
 }
 /* an import: the host's implementation, or (*target) a loaded module's export -- which with a host
  * function as well (the GXM boundary's observers) runs after it; *flags: its name's RF_ bits */
-static HleFn hle_resolve(uint32_t addr, const char *name, uint32_t *target, unsigned *flags, Resolved **slot) {
+static inline Resolved *hle_lookup_fast(uint32_t addr) {
 	uint32_t h = (addr >> 4) & (RESOLVE_SLOTS - 1);
-	*slot = 0;
 	for (uint32_t k = 0; k < RESOLVE_SLOTS; k++, h = (h + 1) & (RESOLVE_SLOTS - 1)) {
-		if (__atomic_load_n(&resolved[h].known, __ATOMIC_ACQUIRE) && resolved[h].addr == addr) { *target = resolved[h].target; *flags = resolved[h].flags; if (resolved[h].name == name) *slot = &resolved[h]; return resolved[h].fn; }   /* acquire: pairs with the release below, so addr/fn/target are seen filled */
+		if (!__atomic_load_n(&resolved[h].known, __ATOMIC_ACQUIRE)) return 0;
+		if (resolved[h].addr == addr) return &resolved[h];
+	}
+	return 0;
+}
+static HleFn hle_resolve(uint32_t addr, const char *name, uint32_t *target, unsigned *flags, Resolved **slot, GuestFn *gf) {
+	uint32_t h = (addr >> 4) & (RESOLVE_SLOTS - 1);
+	*slot = 0; *gf = 0;
+	for (uint32_t k = 0; k < RESOLVE_SLOTS; k++, h = (h + 1) & (RESOLVE_SLOTS - 1)) {
+		if (__atomic_load_n(&resolved[h].known, __ATOMIC_ACQUIRE) && resolved[h].addr == addr) { *target = resolved[h].target; *flags = resolved[h].flags; *gf = resolved[h].gf; if (resolved[h].name == name) *slot = &resolved[h]; return resolved[h].fn; }   /* acquire: pairs with the release below, so addr/fn/target are seen filled */
 		if (!resolved[h].known) {   /* benign race: two threads may both resolve the same import */
 			HleFn fn = hle_find(name);
 			uint32_t t = fn && host_preferred(name) ? 0 : export_addr(name);
+			GuestFn g = t ? guest_lookup(t & ~1u) : 0;
 			if (t) fn = gxm_boundary(name) ? gxm_observer(name) : 0;   /* a module's export: the host adds only the GXM boundary's observers */
 			else if (!fn && !strncmp(name, "sceGxm", 6)) {   /* no libgxm loaded: the game's GXM calls have nowhere to go */
 				static int said; if (!said) { said = 1; fprintf(stderr, "%s: GXM is Sony's code -- add libgxm_es4 libgpu_es4 to the game's MODULES (packs/<title>/pack.toml)\n", name); }
 			}
-			resolved[h].addr = addr; resolved[h].fn = fn; resolved[h].target = t; resolved[h].flags = name_flags(name); resolved[h].name = name;
+			resolved[h].addr = addr; resolved[h].fn = fn; resolved[h].gf = g; resolved[h].target = t; resolved[h].flags = name_flags(name); resolved[h].name = name;
 			__atomic_store_n(&resolved[h].known, 1, __ATOMIC_RELEASE);
-			*target = t; *flags = resolved[h].flags;
+			*target = t; *flags = resolved[h].flags; *gf = g; *slot = &resolved[h];
 			return fn;
 		}
 	}
@@ -555,41 +567,45 @@ void recomp_call_external(Cpu *c, uint32_t addr) {
 	 * scheduler) -- here before the call, and after a host system call returns (it may have woken a
 	 * higher-priority thread, which the hardware would switch to at once) */
 	if (recomp_sched_on) sched_yield_if_preempted();
-	const char *name = import_name_any(addr);
-	if (!name && ntrace_ptr && trace_ptr_call(c, addr)) return;   /* (RECOMP_TRACE_PTR) */
-	if (!name) {   /* another module's function (its table isn't the caller's) */
-		GuestFn f = guest_lookup(addr & ~1u);
-		if (f) { f(c); return; }
-		{ extern const char *kernel_thread_name(uint32_t *uid); uint32_t uid; const char *tn = kernel_thread_name(&uid);
-		  fprintf(stderr, "call to %#x: neither recompiled code nor an import (lr %#x, thread '%s' uid %#x)\n", addr, c->r[14], tn, uid); }
-		/* the guest call chain: recompiled functions are C functions, so the native stack IS the
-		 * guest's (fn_<address> frames, innermost first); the registers say what was called through */
-		fprintf(stderr, "  r0 %#x r1 %#x r2 %#x r3 %#x r4 %#x r5 %#x r6 %#x r7 %#x sp %#x\n",
-		        c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->r[13]);
-		plat_backtrace(stderr);
-		{ extern void (*recomp_on_bad_call)(Cpu *, uint32_t); if (recomp_on_bad_call) recomp_on_bad_call(c, addr); }   /* a game's diagnostics (hooks.c) */
-		/* code the analysis missed (reached only through a pointer it never saw built, or the rest of a function it
-		 * cut short, branched to from the part it kept): recorded for analyze.py --seeds, which takes it as a
-		 * function on the next run. Thumb: an odd address, one ARM code can't start at (not 4-aligned), or one
-		 * Thumb code called or branched to (a branch target carries no Thumb bit; np_matching2's 0x8cee was
-		 * recorded as ARM); ARM: the rest, except after a register BLX, whose target's bit 0 says (seedmode.h) */
-		const char *sp = getenv("RECOMP_SEEDS");
-		FILE *sf = addr >= 0x81000000u && addr < 0xa0000000u ? fopen(sp ? sp : "missed_functions.txt", "a") : 0;   /* (a call through a null or poisoned pointer is not a missed function) */
-		if (sf) {   /* the instruction set: seedmode.h (after a register BLX, the target's bit 0) */
-			const uint32_t lr = c->r[14], in = lr >= 0x81000004u && lr < 0xa0000000u;
-			const uint32_t before = !in ? 0 : (lr & 1) ? RD16((lr & ~1u) - 2) : RD32(lr - 4);
-			fprintf(sf, "%#x %s\n", addr & ~1u, seed_thumb(addr, lr, before, c->r) ? "thumb" : "arm"); fclose(sf);
+	Resolved *slot = hle_lookup_fast(addr);
+	const char *name; uint32_t target; unsigned fl; HleFn fn; GuestFn gf;
+	if (slot) {
+		name = slot->name; fn = slot->fn; target = slot->target; fl = slot->flags; gf = slot->gf;
+	} else {
+		name = import_name_any(addr);
+		if (!name && ntrace_ptr && trace_ptr_call(c, addr)) return;   /* (RECOMP_TRACE_PTR) */
+		if (!name) {   /* another module's function (its table isn't the caller's) */
+			GuestFn f = guest_lookup(addr & ~1u);
+			if (f) { f(c); return; }
+			{ extern const char *kernel_thread_name(uint32_t *uid); uint32_t uid; const char *tn = kernel_thread_name(&uid);
+			  fprintf(stderr, "call to %#x: neither recompiled code nor an import (lr %#x, thread '%s' uid %#x)\n", addr, c->r[14], tn, uid); }
+			/* the guest call chain: recompiled functions are C functions, so the native stack IS the
+			 * guest's (fn_<address> frames, innermost first); the registers say what was called through */
+			fprintf(stderr, "  r0 %#x r1 %#x r2 %#x r3 %#x r4 %#x r5 %#x r6 %#x r7 %#x sp %#x\n",
+			        c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->r[13]);
+			plat_backtrace(stderr);
+			{ extern void (*recomp_on_bad_call)(Cpu *, uint32_t); if (recomp_on_bad_call) recomp_on_bad_call(c, addr); }   /* a game's diagnostics (hooks.c) */
+			/* code the analysis missed (reached only through a pointer it never saw built, or the rest of a function it
+			 * cut short, branched to from the part it kept): recorded for analyze.py --seeds, which takes it as a
+			 * function on the next run. Thumb: an odd address, one ARM code can't start at (not 4-aligned), or one
+			 * Thumb code called or branched to (a branch target carries no Thumb bit; np_matching2's 0x8cee was
+			 * recorded as ARM); ARM: the rest, except after a register BLX, whose target's bit 0 says (seedmode.h) */
+			const char *sp = getenv("RECOMP_SEEDS");
+			FILE *sf = addr >= 0x81000000u && addr < 0xa0000000u ? fopen(sp ? sp : "missed_functions.txt", "a") : 0;   /* (a call through a null or poisoned pointer is not a missed function) */
+			if (sf) {   /* the instruction set: seedmode.h (after a register BLX, the target's bit 0) */
+				const uint32_t lr = c->r[14], in = lr >= 0x81000004u && lr < 0xa0000000u;
+				const uint32_t before = !in ? 0 : (lr & 1) ? RD16((lr & ~1u) - 2) : RD32(lr - 4);
+				fprintf(sf, "%#x %s\n", addr & ~1u, seed_thumb(addr, lr, before, c->r) ? "thumb" : "arm"); fclose(sf);
+			}
+			snprintf(gaps_stop, sizeof gaps_stop, "a call to %#x, code the analysis missed (called from %#x; taken as a function on the next build)", addr, c->r[14]);
+			summary("stopped"); exit(2);
 		}
-		snprintf(gaps_stop, sizeof gaps_stop, "a call to %#x, code the analysis missed (called from %#x; taken as a function on the next build)", addr, c->r[14]);
-		summary("stopped"); exit(2);
+		fn = hle_resolve(addr, name, &target, &fl, &slot, &gf);
 	}
-	uint32_t target; unsigned fl;
-	Resolved *slot;
-	HleFn fn = hle_resolve(addr, name, &target, &fl, &slot);
 	if (fl & RF_LONGJMP) recomp_longjmp(c);   /* (returns only to fall back) */
 	if (fl & RF_SETJMP) { static int warned; if (!warned++) fprintf(stderr, "setjmp called through a pointer (lr %#x): a longjmp to it can't unwind\n", c->r[14]); }
 	if (target) {   /* a loaded module's export: its recompiled code */
-		GuestFn f = guest_lookup(target & ~1u);
+		GuestFn f = gf ? gf : guest_lookup(target & ~1u);
 		/* the formatting functions are watched as when the host did them (RECOMP_LOG_FORMAT, the
 		 * last formatted string on a stop): the buffer is the first argument */
 		const int is_fmt = (fl & RF_FMT) != 0;
@@ -1103,60 +1119,3 @@ int main(int argc, char **argv) {
 	window_run(game, 0);   /* window.c: on its own thread with a window, or right here headless */
 	return 0;
 }
-
-#ifdef __WIIU__
-/* (2026-12-04, temporary) GoW II's cave wall: a snapshot of the guest for an offline replay. On the console Kratos re-grabs the
- * wall nearly every frame because the collision query 0x8103a9ee (called from 0x8105c2e4) gives -1.0; Cemu doesn't. After the
- * 5th re-grab (game_part2.c's call to nativ_snap_regrab at 0x8105c3d4), the next call of the query while on the wall dumps every
- * non-zero 64 KB of the guest window and the registers to the card (nativ/snap/mem.bin), and the query's inner steps and result
- * are logged ("snap ...") for that one call: an ARM emulator then runs the same call from the same state on the PC */
-#include <coreinit/time.h>
-#include <sys/stat.h>
-static int snap_regrabs, snap_state;   /* state: 0 waiting, 1 tracing the call, 2 done */
-void nativ_snap_regrab(void) { snap_regrabs++; }
-int nativ_snap_tracing(void) { return snap_state == 1; }
-void nativ_snap_trace(uint32_t what, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-	if (snap_state == 1) fprintf(stderr, "snap trace %u: %08x %08x %08x %08x\n", what, a, b, c, d);
-}
-static int snap_write(const char *path, Cpu *c) {
-	FILE *f = fopen(path, "wb");
-	if (!f) { fprintf(stderr, "snap: can't create %s\n", path); return 0; }
-	static char vb[256 << 10]; setvbuf(f, vb, _IOFBF, sizeof vb);
-	uint32_t hdr[4] = { 0x50414e53u, 1, WIIU_WINDOW_BASE, guest_heap_end };   /* "SNAP" (host order: big-endian) */
-	fwrite(hdr, 4, 4, f);
-	uint32_t regs[16 + 64 + 8];
-	for (int i = 0; i < 16; i++) regs[i] = c->r[i];
-	for (int i = 0; i < 64; i++) regs[16 + i] = c->vfp.s[VS(i)];
-	regs[80] = c->n; regs[81] = c->z; regs[82] = c->c; regs[83] = c->v; regs[84] = c->fpscr; regs[85] = recomp_tpidruro; regs[86] = c->ge; regs[87] = c->q;
-	fwrite(regs, 4, 88, f);
-	const OSTime t0 = OSGetTime(); uint32_t chunks = 0;
-	for (uint32_t a = WIIU_WINDOW_BASE; a < guest_heap_end && a >= WIIU_WINDOW_BASE; a += 0x10000) {
-		const uint32_t n = guest_heap_end - a < 0x10000 ? guest_heap_end - a : 0x10000;
-		const uint32_t *p = (const uint32_t *)G(a); int any = 0;
-		for (uint32_t k = 0; k < n / 4 && !any; k++) any = p[k] != 0;
-		if (!any) continue;
-		const uint32_t ch[2] = { a, n }; fwrite(ch, 4, 2, f); fwrite(G(a), 1, n, f); chunks++;
-	}
-	const uint32_t end[2] = { 0, 0 }; fwrite(end, 4, 2, f);
-	const int ok = !ferror(f); fclose(f);
-	fprintf(stderr, "snap: %s: %u chunks in %llu ms (%s); r0 %08x r1 %08x r2 %08x r3 %08x sp %08x lr %08x tp %08x fpscr %08x\n", path, chunks,
-	        (unsigned long long)OSTicksToMilliseconds(OSGetTime() - t0), ok ? "ok" : "WRITE ERROR", c->r[0], c->r[1], c->r[2], c->r[3], c->r[13], c->r[14], recomp_tpidruro, c->fpscr);
-	return ok;
-}
-/* the call of Kratos' movement update 0x811bc018 (from 0x811bd4c8) while on the wall after the 5th re-grab: memory at its start and end */
-void nativ_snap_pre(Cpu *c) {
-	if (snap_state == 3) { snap_state = 0; mkdir("fs:/vol/external01/nativ/snap", 0777); snap_write("fs:/vol/external01/nativ/snap/mem.bin", c); return; }   /* (the self-test) */
-	if (snap_state || snap_regrabs < 5 || !(RD32(c->r[0] + 0x168) & 0x800)) return;
-	const char *e = getenv("NATIV_SNAP"); if (e && *e == '0') { snap_state = 2; return; }
-	mkdir("fs:/vol/external01/nativ/snap", 0777);
-	fprintf(stderr, "snap: Kratos' update at frame start, obj %08x, regrabs %d\n", c->r[0], snap_regrabs);
-	snap_state = snap_write("fs:/vol/external01/nativ/snap/mem.bin", c) ? 1 : 2;
-}
-/* NATIV_SNAP_TEST=1: one dump 30 s in, from the watch thread with an empty register set (Cemu: the writer checked) */
-void nativ_snap_selftest(void) { static Cpu z; z.r[0] = WIIU_WINDOW_BASE; snap_state = 3; nativ_snap_pre(&z); snap_state = 0; }
-void nativ_snap_post(Cpu *c) {
-	if (snap_state != 1) return;
-	snap_write("fs:/vol/external01/nativ/snap/mem_after.bin", c);
-	snap_state = 2;
-}
-#endif

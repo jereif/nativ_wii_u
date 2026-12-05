@@ -112,46 +112,6 @@ static BOOL crash_prog(OSContext *c) { return crash_cb("program (bad instruction
 /* the stall watch on a thread of its own: the log onto the card every 2 s whatever the main thread is doing (a stall there kept
  * it from ever being written: the log just stopped), and when the main thread, the graphics thread or the game's import calls
  * stop moving for 4 s, where each one is */
-#if defined(RECOMP_COVER)
-/* -DRECOMP_COVER (rt.h): the functions run for the first time since the last scan, a dozen addresses a line: "cov <s> <frame> a ..." */
-uint32_t recomp_cov[1u << RECOMP_COV_BITS];
-static uint32_t cov_seen[1u << RECOMP_COV_BITS];
-static void wiiu_cover_scan(uint32_t sec, uint32_t frame) {
-	char line[200]; int n = 0, k = 0, lines = 0;
-	for (uint32_t i = 0; i < (1u << RECOMP_COV_BITS); i++) {
-		const uint32_t a = __atomic_load_n(&recomp_cov[i], __ATOMIC_RELAXED);
-		if (!a || cov_seen[i] == a) continue;
-		cov_seen[i] = a;
-		if (!k) n = snprintf(line, sizeof line, "cov %u %u", sec, frame);
-		n += snprintf(line + n, sizeof line - n, " %08x", a);
-		if (++k == 12) { fprintf(stderr, "%s\n", line); k = 0; if (++lines % 16 == 0) plat_sleep_ns(2000000ull); }
-	}
-	if (k) fprintf(stderr, "%s\n", line);
-}
-#endif
-/* (2026-12-04, temporary) GoW II's cave wall: probes hand-put into the generated game_part2.c around the call to 0x8103aef8 (the
- * blade dig, which Cemu reaches and the console never does). A site's values are logged when they change, 600 lines a site at most */
-/* (2026-12-04, temporary) GoW II's cave wall: on the console Kratos re-grabs the wall (0x8105b67e from 0x8105c3d6) nearly every
- * frame while already in the wall state 0x800 -- the collision query 0x8103a9ee's value [sp+0x4c] below -K each time, Cemu only
- * a few times -- so he never reaches the blade dig. While on the wall, that re-grab is skipped. NATIV_WALL_FIX=0: as the game */
-int nativ_wall_fix(uint32_t obj) {
-	static int on = -1, said;
-	if (on < 0) { const char *e = getenv("NATIV_WALL_FIX"); on = !(e && *e == '0'); fprintf(stderr, "wiiu: wall re-grab fix %s (NATIV_WALL_FIX)\n", on ? "on" : "off"); }
-	if (on && said < 5) { said++; fprintf(stderr, "wiiu: wall re-grab skipped (obj %08x)\n", obj); }
-	return on;
-}
-void nativ_probe(uint32_t site, uint32_t obj, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-	static uint32_t last[16][5]; static int count[16];
-	if (site >= 16) return;
-	const uint32_t kc = (site == 2 || site == 3) ? 0 : c, kd = d >> 31;
-	uint32_t *l = last[site];
-	if (l[0] == obj && l[1] == a && l[2] == b && l[3] == kc && l[4] == kd) return;
-	l[0] = obj; l[1] = a; l[2] = b; l[3] = kc; l[4] = kd;
-	if (count[site]++ >= 600) return;
-	extern uint32_t gx2_debug_frames(void);
-	union { uint32_t u; float f; } fc = { c }, fd = { d };
-	fprintf(stderr, "probe %u f%u obj %08x a %08x b %08x c %08x (%g) d %08x (%g)\n", site, gx2_debug_frames(), obj, a, b, c, (double)fc.f, d, (double)fd.f);
-}
 static void *watch_thread(void *a) {
 	(void)a;
 	extern volatile uint32_t gx2_main_steps, gx2_worker_items; extern void gx2_debug_state(void), wiiu_threads_summary(void); extern uint64_t wiiu_import_calls(void);
@@ -179,10 +139,6 @@ static void *watch_thread(void *a) {
 			}
 		}
 		ls = st; lw = wi; lc = ca; lf = fr;
-#if defined(RECOMP_COVER)
-		wiiu_cover_scan(beat, fr);
-#endif
-		if (beat == 30) { const char *e = getenv("NATIV_SNAP_TEST"); if (e && *e == '1') { extern void nativ_snap_selftest(void); nativ_snap_selftest(); } }
 		{ extern void wiiu_guard_check(void); wiiu_guard_check(); }
 		{	/* a write to the SD card that doesn't come back (the log's: platform_wiiu.c) -- said once, into the buffer, for when it does */
 			extern uint32_t plat_wiiu_log_stuck_ms(void); static int said_log;

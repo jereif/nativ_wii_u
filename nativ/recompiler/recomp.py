@@ -1140,13 +1140,16 @@ class Fn:
         if sm and dt == "f32" and mn in ("vmul", "vmla", "vmls") and len(ops) == 3:
             dbase = (4 if q else 2) * regs[0][1]
             abase = (4 if regs[1][0] == "q" else 2) * regs[1][1]
-            sc = f"FZF(c->vfp.f[{2 * int(sm.group(1)) + int(sm.group(2))}])"
+            sc = f"FZFIN(c->vfp.f[{2 * int(sm.group(1)) + int(sm.group(2))}])"
             parts = []
             for k in range(n):
-                prod = f"FZF(FZF(c->vfp.f[{abase + k}]) * {sc})"
-                e = prod if mn == "vmul" else f"FZF(c->vfp.f[{dbase + k}]) {'+' if mn == 'vmla' else '-'} {prod}"
-                parts.append(f"uint32_t t{k} = F2B(FZF({e}));")
-            return ["{ " + " ".join(parts) + " " + " ".join(f"c->vfp.s[{dbase + k}] = t{k};" for k in range(n)) + " }"]
+                if mn == "vmul":
+                    e = f"FZFIN(c->vfp.f[{abase + k}]) * {sc}"
+                else:
+                    prod = f"FZFIN(FZFIN(c->vfp.f[{abase + k}]) * {sc})"
+                    e = f"FZFIN(c->vfp.f[{dbase + k}]) {'+' if mn == 'vmla' else '-'} {prod}"
+                parts.append(f"float t{k} = FZF({e});")
+            return ["{ " + " ".join(parts) + " " + " ".join(f"c->vfp.f[{dbase + k}] = t{k};" for k in range(n)) + " }"]
         # narrowing high halves: v[r]addhn/v[r]subhn.i16|i32|i64 dD, qN, qM -- each element pair is
         # added (subtracted) at full width, rounded by half an output element if r, and the top half kept
         hm = re.fullmatch(r"v(r?)(add|sub)hn", mn)
@@ -1197,26 +1200,31 @@ class Fn:
             tmp = " ".join(f"uint32_t t{k} = {expr(k)};" for k in range(n))
             put = " ".join(f"c->vfp.s[{D + k}] = t{k};" for k in range(n))
             return [f"{{ {tmp} {put} }}"]
+        def lanes_f(expr):   # expr(k) -> C expression of lane k (a float; direct V.f[] write, no F2B stack bounce)
+            tmp = " ".join(f"float t{k} = {expr(k)};" for k in range(n))
+            put = " ".join(f"c->vfp.f[{D + k}] = t{k};" for k in range(n))
+            return [f"{{ {tmp} {put} }}"]
         A = lambda k: f"c->vfp.s[{base(regs[1]) + k}]"
-        AF = lambda k: f"FZF(c->vfp.f[{base(regs[1]) + k}])"
+        AF = lambda k: f"FZFIN(c->vfp.f[{base(regs[1]) + k}])"
         imm0 = len(ops) == 3 and ops[2].type in (ARM_OP_IMM, ARM_OP_FP)
         if len(ops) == 3 and not imm0 and regs[2] and regs[2][0] and regs[2][0] in "dq":
             B = lambda k: f"c->vfp.s[{base(regs[2]) + k}]"
-            BF = lambda k: f"FZF(c->vfp.f[{base(regs[2]) + k}])"
+            BF = lambda k: f"FZFIN(c->vfp.f[{base(regs[2]) + k}])"
         else:
             B, BF = (lambda k: "0u"), (lambda k: "0.0f")
         if mn in ("vpadd", "vpmax", "vpmin") and len(ops) == 3 and not q and dt in ("f32", "i32"):
             # pairwise (d only): lane 0 from N's two lanes, lane 1 from M's
+            a0, b0 = base(regs[1]), base(regs[2])
+            if dt == "f32" and mn == "vpadd":
+                return lanes_f(lambda k: f"FZF(FZFIN(c->vfp.f[{a0 if k == 0 else b0}]) + FZFIN(c->vfp.f[{(a0 if k == 0 else b0) + 1}]))")
             if dt == "f32":
-                e = {"vpadd": lambda x, y: f"F2B(FZF(FZF(c->vfp.f[{x}]) + FZF(c->vfp.f[{y}])))",
-                     "vpmax": lambda x, y: f"FMAX_F32(c->vfp.s[{x}], c->vfp.s[{y}])",
+                e = {"vpmax": lambda x, y: f"FMAX_F32(c->vfp.s[{x}], c->vfp.s[{y}])",
                      "vpmin": lambda x, y: f"FMIN_F32(c->vfp.s[{x}], c->vfp.s[{y}])"}[mn]
             elif mn == "vpadd":
                 e = lambda x, y: f"c->vfp.s[{x}] + c->vfp.s[{y}]"
             else:
                 op = ">" if mn == "vpmax" else "<"
                 e = lambda x, y: f"((int32_t)c->vfp.s[{x}] {op} (int32_t)c->vfp.s[{y}] ? c->vfp.s[{x}] : c->vfp.s[{y}])"
-            a0, b0 = base(regs[1]), base(regs[2])
             return lanes(lambda k: e(a0, a0 + 1) if k == 0 else e(b0, b0 + 1))
         if mn in ("vsli", "vsri") and dt == "32" and ops[2].type == ARM_OP_IMM:
             # sh, not n: lanes() reads the lane count n when it runs. Named n, the shift became the
@@ -1327,21 +1335,20 @@ class Fn:
                     return pack(lambda j: f"({E(regs[0], j)} + {shr(j)})")
                 return pack(shr)
         if mn == "vabd" and dt == "f32" and len(ops) == 3 and not imm0:   # |a - b|: the default NaN stays positive
-            return lanes(lambda k: f"F2B(fabsf(FZF({AF(k)} - {BF(k)})))")
+            return lanes_f(lambda k: f"fabsf(FZF({AF(k)} - {BF(k)}))")
         if mn in ("vacgt", "vacge") and dt == "f32":
             op = ">" if mn == "vacgt" else ">="
             return lanes(lambda k: f"(fabsf({AF(k)}) {op} fabsf({BF(k)}) ? 0xffffffffu : 0u)")
         # float lanes: NEON arithmetic flushes denormal inputs and results, rounds to nearest, and
         # multiply-accumulate rounds twice (not fused)
         if dt == "f32":
-            fz = lambda e: f"F2B(FZF({e}))"
             if mn in ("vadd", "vsub", "vmul") and len(ops) == 3 and not imm0:
                 op = {"vadd": "+", "vsub": "-", "vmul": "*"}[mn]
-                return lanes(lambda k: fz(f"{AF(k)} {op} {BF(k)}"))
+                return lanes_f(lambda k: f"FZF({AF(k)} {op} {BF(k)})")
             if mn in ("vmla", "vmls") and len(ops) == 3 and not imm0:
                 op = "+" if mn == "vmla" else "-"
-                DF = lambda k: f"FZF(c->vfp.f[{D + k}])"
-                return lanes(lambda k: fz(f"{DF(k)} {op} FZF({AF(k)} * {BF(k)})"))
+                DF = lambda k: f"FZFIN(c->vfp.f[{D + k}])"
+                return lanes_f(lambda k: f"FZF({DF(k)} {op} FZFIN({AF(k)} * {BF(k)}))")
             if mn in ("vmax", "vmin") and len(ops) == 3 and not imm0:
                 return lanes(lambda k: f"{'FMAX_F32' if mn == 'vmax' else 'FMIN_F32'}({A(k)}, {B(k)})")
             if mn in ("vneg", "vabs") and len(ops) == 2:
@@ -1358,7 +1365,7 @@ class Fn:
             sc = f" * {1.0 / (1 << fb)!r}f" if fb else ""
             if to == "f32" and frm in ("s32", "u32"):
                 cast = "(int32_t)" if frm == "s32" else ""
-                return lanes(lambda k: f"F2B(FZF((float)({cast}{A(k)}){sc}))")
+                return lanes_f(lambda k: f"FZF((float)({cast}{A(k)}){sc})")
             if frm == "f32" and to in ("s32", "u32"):
                 mul = f" * {float(1 << fb)!r}" if fb else ""
                 conv = "(uint32_t)F2S" if to == "s32" else "F2U"

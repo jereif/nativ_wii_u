@@ -1692,6 +1692,66 @@ void gfx_vertex_pack(const GfxVertexPacker *pk, uint32_t ix, uint32_t *out) {
 	if (pk->index_reg >= 0) out[pk->index_reg] = ix;
 	if (pk->instance_reg >= 0) out[pk->instance_reg] = 0;
 }
+void gfx_vertex_pack_range(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv, uint32_t *out, uint32_t wps, int zeroed) {
+	if (!nv) return;
+	if (pk->slow) {
+		for (uint32_t v = 0; v < nv; v++) {
+			uint32_t *dst = out + (size_t)v * wps;
+			gfx_fetch_vertex_pa_words(pk->d, pk->vl, lo + v, dst, pk->npa);
+			for (uint32_t k = (uint32_t)pk->npa; k < wps; k++) dst[k] = 0;
+		}
+		return;
+	}
+	if (!zeroed) memset(out, 0, (size_t)nv * wps * 4u);
+	for (int i = 0; i < pk->n; i++) {
+		const GfxPackAttr *p = &pk->a[i];
+		const uint32_t stride = p->stride;
+		const uint8_t *src = (const uint8_t *)G(p->base + lo * stride);
+		uint32_t *dst = out + p->reg;
+		if (p->kind == 1) {
+			const int nw = (p->rawlen + 3) / 4;
+			for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
+				memcpy(dst, src, p->rawlen);
+				for (int w = 0; w < nw; w++) dst[w] = LE32(dst[w]);
+			}
+			continue;
+		}
+		if (p->kind == 2 && p->fmt == 9) {
+			const int comps = p->comps, dcomps = p->dcomps;
+			for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
+				for (int c = 0; c < dcomps; c++) {
+					uint32_t u;
+					if (c < comps) { memcpy(&u, src + 4 * c, 4); u = LE32(u); } else u = c == 3 ? 0x3f800000u : 0u;
+					dst[c] = u;
+				}
+			}
+			continue;
+		}
+		if (p->kind == 3 && p->fmt == 8) {
+			const int comps = p->comps, dcomps = p->dcomps;
+			for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
+				for (int c = 0; c < dcomps; c++) {
+					uint32_t h;
+					if (c < comps) { h = (uint32_t)src[2 * c] | (uint32_t)src[2 * c + 1] << 8; if ((h & 0x7c00u) == 0x7c00u && (h & 0x3ffu)) h = (h & 0x8000u) | 0x7e00u; }
+					else h = c == 3 ? 0x3c00u : 0u;
+					dst[c / 2] |= h << (16 * (c & 1));
+				}
+			}
+			continue;
+		}
+		const int comps = p->comps, dcomps = p->dcomps, fmt = p->fmt, kind = p->kind;
+		for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
+			float fc[4] = {0, 0, 0, 1};
+			for (int k = 0; k < comps; k++) fc[k] = attr_comp_h(src, fmt, k);
+			if (kind == 2) { for (int c = 0; c < dcomps; c++) memcpy(dst + c, &fc[c], 4); }
+			else for (int c = 0; c < dcomps; c++) dst[c / 2] |= usse_float_to_lane(fc[c], 5 /*TY_F16*/) << (16 * (c & 1));
+		}
+	}
+	if (pk->index_reg >= 0) {
+		uint32_t *dst = out + pk->index_reg;
+		for (uint32_t v = 0; v < nv; v++, dst += wps) *dst = lo + v;
+	}
+}
 static const UsseProgram *trace_vprog;   /* RECOMP_TRACE_DRAW: the next vertex of this program is traced (one vertex) */
 static void fetch_interp(const GfxDraw *d, const UsseProgram *vprog, const UsseVertexLayout *vl, UsseDraw *vdraw, uint32_t ix, Vert *o) {
 	UsseInst inst;

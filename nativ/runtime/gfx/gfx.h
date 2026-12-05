@@ -291,6 +291,7 @@ typedef struct { uint32_t base, stride; uint16_t reg; uint8_t fmt, comps, dcomps
 typedef struct { GfxPackAttr a[32]; int n, npa, slow, index_reg, instance_reg; const GfxDraw *d; const UsseVertexLayout *vl; } GfxVertexPacker;
 void gfx_vertex_packer_init(GfxVertexPacker *pk, const GfxDraw *d, const UsseVertexLayout *vl, int npa);
 void gfx_vertex_pack(const GfxVertexPacker *pk, uint32_t ix, uint32_t *out);
+void gfx_vertex_pack_range(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv, uint32_t *out, uint32_t wps, int zeroed);
 /* gfx_soft.c's texture format/swizzle/block-compression/PVRTC decode, bulk (one texel() call per
  * pixel) instead of per-sample -- for gfx_gpu.c's texture upload; see its definition */
 void gfx_decode_texture_rgba8(const GfxTexture *t, uint8_t *out);

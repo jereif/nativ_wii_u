@@ -40,7 +40,20 @@ void plat_backtrace(FILE *f) { (void)f; }
 
 int plat_cpu_count(void) { return 3; }   /* Espresso: three cores, all the guest's (kernel.c spreads its threads over them) */
 double plat_cpu_seconds(void) { return (double)OSTicksToMicroseconds(OSGetSystemTime()) / 1e6; }   /* (no per-process CPU time: wall time) */
-uint64_t plat_now_us(void) { return OSTicksToMicroseconds(OSGetSystemTime()); }
+uint64_t plat_now_us(void) {
+	static int64_t t0;
+	static uint32_t mul;
+	if (!__atomic_load_n(&mul, __ATOMIC_ACQUIRE)) {
+		const uint64_t hz = (uint64_t)OSTimerClockSpeed;
+		const uint32_t m = hz ? (uint32_t)(((1ull << 32) * 1000000ull + hz / 2u) / hz) : 69099518u;
+		t0 = OSGetSystemTime();
+		__atomic_store_n(&mul, m, __ATOMIC_RELEASE);
+	}
+	const int64_t cur = OSGetSystemTime();
+	const uint64_t dt = cur > t0 ? (uint64_t)(cur - t0) : 0ull;
+	const uint64_t m = (uint64_t)mul;
+	return (((dt >> 16) * m) + (((dt & 0xffffu) * m) >> 16)) >> 16;
+}
 uint64_t plat_timedwait_slack_us(void) { return 0; }
 void plat_sleep_ns(uint64_t ns) { OSSleepTicks(OSNanosecondsToTicks(ns)); }
 void plat_random(void *buf, size_t n) {

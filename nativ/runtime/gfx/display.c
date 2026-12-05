@@ -72,25 +72,28 @@ static uint64_t setbuf_guest_count(uint64_t n) {
  * read or awaited. Without it guest time moved only a microsecond per polling read there (0.06x)
  * and every load took ~16 times as long (2026-10-10). Off by default: how much passes then depends
  * on how fast the host loads, which a gate frame mustn't. */
-static uint64_t vidle, vb_active_edge, vb_idle_edge;
+static uint64_t vidle, vb_active_edge, vb_idle_edge, vb_active_us;
 static uint64_t vb_now(void), wall_edges(void);
 static int clock_idle(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_CLOCK_IDLE"); v = e && *e == '1'; } return v; }
 enum { VB_IDLE_EDGES = 15 };   /* no vblank wait for this long (250 ms) is a load, not a slow frame (a VERIFY build's count window runs frames at a few fps) */
 static int overlay_paused(void);
 static void vclock_idle_locked(void) {   /* (vclock_m held) */
 	uint64_t e = wall_edges(), a = __atomic_load_n(&vb_active_edge, __ATOMIC_RELAXED);
-	if (overlay_paused()) { __atomic_store_n(&vb_active_edge, e, __ATOMIC_RELAXED); return; }   /* the menu holds the game and its clock: a pause is not a load */
+	if (overlay_paused()) { __atomic_store_n(&vb_active_edge, e, __ATOMIC_RELAXED); __atomic_store_n(&vb_active_us, now_us(), __ATOMIC_RELAXED); return; }   /* the menu holds the game and its clock: a pause is not a load */
 	if (!a || e <= a + VB_IDLE_EDGES) return;
 	uint64_t from = vb_idle_edge > a + VB_IDLE_EDGES ? vb_idle_edge : a + VB_IDLE_EDGES;
 	if (e > from) { __atomic_add_fetch(&vidle, e - from, __ATOMIC_RELAXED); vb_idle_edge = e; pthread_cond_broadcast(&vclock_cv); }
 }
 static void vclock_idle(void) {
 	if (!clock_idle()) return;
+	const uint64_t aus = __atomic_load_n(&vb_active_us, __ATOMIC_RELAXED);
+	if (!aus) return;
+	if (!overlay_paused() && now_us() <= aus + (uint64_t)VB_IDLE_EDGES * 16667ull) return;
 	pthread_mutex_lock(&vclock_m); vclock_idle_locked(); pthread_mutex_unlock(&vclock_m);
 }
 static uint64_t vclock_edges(void) { return __atomic_load_n(&vblanks, __ATOMIC_RELAXED) + __atomic_load_n(&vidle, __ATOMIC_RELAXED); }   /* the fixed clock, in vblank periods */
 static void vblanks_add(uint64_t n) {
-	if (n) __atomic_store_n(&vb_active_edge, wall_edges(), __ATOMIC_RELAXED);
+	if (n) { __atomic_store_n(&vb_active_us, now_us(), __ATOMIC_RELAXED); __atomic_store_n(&vb_active_edge, wall_edges(), __ATOMIC_RELAXED); }
 	pthread_mutex_lock(&vclock_m);
 	if (!vb_joined) { vb_joined = 1; vb_mine = __atomic_load_n(&vblanks, __ATOMIC_RELAXED); }
 	vb_mine += n;

@@ -818,6 +818,7 @@ static int nobjs;
 static Obj *obj_at(uint32_t i) { Obj **p = i / OBJ_PAGE < OBJ_DIR ? obj_pages[i / OBJ_PAGE] : 0; return p ? p[i % OBJ_PAGE] : 0; }
 typedef struct WorkNode { Obj *o; struct WorkNode *next; } WorkNode;
 static WorkNode *by_work_hash[1 << 16];
+static volatile uint32_t work_gen;
 static Obj *new_obj(int kind, uint32_t name, uint32_t attr) {
 	Obj *o = calloc(1, sizeof *o);
 	pthread_mutex_init(&o->m, 0);
@@ -838,10 +839,25 @@ static Obj *by_uid(uint32_t uid, int kind) {
 	return o && o->kind == kind && !o->deleted ? o : 0;
 }
 static Obj *by_work(uint32_t work, int kind) {
+	typedef struct { uint32_t work; int kind; Obj *o; } WorkCacheEnt;
+	typedef struct { uint32_t gen; int next; WorkCacheEnt e[8]; } WorkCache;
+	RT_THREAD_LOCAL(WorkCache, wcache, {0})
+	WorkCache *wc = &RT_TL(wcache);
+	const uint32_t g = __atomic_load_n(&work_gen, __ATOMIC_ACQUIRE);
+	if (wc->gen == g) {
+		for (int i = 0; i < 8; i++)
+			if (wc->e[i].o && wc->e[i].work == work && wc->e[i].kind == kind) return wc->e[i].o;
+	} else {
+		memset(wc->e, 0, sizeof wc->e); wc->gen = g; wc->next = 0;
+	}
 	pthread_mutex_lock(&klock);
 	Obj *r = 0;
 	for (WorkNode *n = by_work_hash[(work >> 2) & 0xffff]; n; n = n->next) if (n->o->work == work && n->o->kind == kind) { r = n->o; break; }
 	pthread_mutex_unlock(&klock);
+	if (r && __atomic_load_n(&work_gen, __ATOMIC_ACQUIRE) == wc->gen) {
+		wc->e[wc->next] = (WorkCacheEnt){ work, kind, r };
+		wc->next = (wc->next + 1) & 7;
+	}
 	return r;
 }
 static Obj *new_obj_at(int kind, uint32_t name, uint32_t attr, uint32_t work) {   /* a lightweight object, found by its work area (newest first: a work area can be reused) */
@@ -850,12 +866,14 @@ static Obj *new_obj_at(int kind, uint32_t name, uint32_t attr, uint32_t work) { 
 	WorkNode *n = malloc(sizeof *n);
 	pthread_mutex_lock(&klock);
 	n->o = o; n->next = by_work_hash[(work >> 2) & 0xffff]; by_work_hash[(work >> 2) & 0xffff] = n;
+	__atomic_store_n(&work_gen, work_gen + 1, __ATOMIC_RELEASE);
 	pthread_mutex_unlock(&klock);
 	return o;
 }
 static void unlink_work(Obj *o) {
 	pthread_mutex_lock(&klock);
 	for (WorkNode **pp = &by_work_hash[(o->work >> 2) & 0xffff]; *pp; pp = &(*pp)->next) if ((*pp)->o == o) { WorkNode *n = *pp; *pp = n->next; free(n); break; }
+	__atomic_store_n(&work_gen, work_gen + 1, __ATOMIC_RELEASE);
 	pthread_mutex_unlock(&klock);
 }
 

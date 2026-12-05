@@ -62,7 +62,7 @@ int audio_open(uint32_t freq, uint32_t channels, uint32_t samples) {
 	if (k == MAX_DEV) { OSUnlockMutex(&m); return 0; }
 	Dev *d = &devs[k]; memset(d, 0, sizeof *d);
 	d->used = 1; d->ch = channels == 1 ? 1 : 2; d->freq = freq ? freq : 48000;
-	d->cushion = (uint32_t)((uint64_t)CUSHION * d->freq / 48000u);
+	{ const char *e = getenv("NATIV_AUDIO_CUSHION_MS"); uint32_t ms = e && atoi(e) > 0 ? (uint32_t)atoi(e) : 80u; if (ms > 150u) ms = 150u; d->cushion = (uint32_t)((uint64_t)ms * d->freq / 1000u); }
 	for (int c = 0; c < 2; c++) {
 		d->ring[c] = (int16_t *)memalign(64, RING * 2);
 		d->voice[c] = d->ring[c] ? AXAcquireVoice(31, NULL, NULL) : NULL;

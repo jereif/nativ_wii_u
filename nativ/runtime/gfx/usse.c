@@ -667,6 +667,11 @@ struct UsseProgram {
 	uint32_t checked; uint64_t quick;
 	/* usse_setup_registers' containers, from the header once at decode (found: base and size; -1 none) */
 	int32_t cont_base[20], cont_size[20];
+	uint32_t cont_mask;
+	int nlit_c, nub_c, ndep_c;   /* -1 when larger than the cache below (fallback to guest header) */
+	struct { uint8_t at; uint32_t val; } lit_c[64];
+	struct { uint8_t at, reside; int32_t bias; } ub_c[32];
+	struct { uint8_t at, unit1; } dep_c[32];
 	struct UsseProgram *next, *hnext;   /* the address table's chain; the content table's chain (decoded entries only) */
 };
 typedef struct {
@@ -1717,7 +1722,37 @@ uint32_t usse_float_to_lane(float v, int type) { return float_to_lane(v, type); 
 /* the decode itself, into p (usse_get's tables, or usse_decode_uncached's own) */
 static void decode_program(UsseProgram *p, uint32_t prog_addr, uint32_t hash, uint32_t size) {
 	p->hash = hash; p->size = size; p->supported = 1; p->additive = 0;   /* (new bytes at a known address: decided again) */
-	for (int c = 0; c < 20; c++) { int base = 0, sz = 0; if (find_container(prog_addr, c, &base, &sz)) { p->cont_base[c] = base; p->cont_size[c] = sz; } else p->cont_base[c] = p->cont_size[c] = -1; }
+	p->cont_mask = 0;
+	for (int c = 0; c < 20; c++) { int base = 0, sz = 0; if (find_container(prog_addr, c, &base, &sz)) { p->cont_base[c] = base; p->cont_size[c] = sz; if (c <= 14 && base >= 0 && sz > 0) p->cont_mask |= 1u << c; } else p->cont_base[c] = p->cont_size[c] = -1; }
+	{	const int c19base = p->cont_base[19] < 0 ? 0 : p->cont_base[19];
+		const int litbase = p->cont_base[16] >= 0 ? p->cont_base[16] : c19base;
+		uint32_t lcnt = RD32(prog_addr + H_LITERALS_COUNT), lbase = RD32(prog_addr + H_LITERALS_OFF) ? prog_addr + H_LITERALS_OFF + RD32(prog_addr + H_LITERALS_OFF) : 0;
+		if (lcnt <= 64) {
+			p->nlit_c = 0;
+			for (uint32_t i = 0; i < lcnt; i++) {
+				uint32_t e = lbase + 8 * i; int at = litbase + (int)RD32(e); uint32_t val = RD32(e + 4);
+				if (at >= 0 && at < 256) { p->lit_c[p->nlit_c].at = (uint8_t)at; p->lit_c[p->nlit_c].val = val; p->nlit_c++; }
+			}
+		} else p->nlit_c = -1;
+		uint32_t ucnt = RD32(prog_addr + H_UBINFO_COUNT), ubase = RD32(prog_addr + H_UBINFO_OFF) ? prog_addr + H_UBINFO_OFF + RD32(prog_addr + H_UBINFO_OFF) : 0;
+		if (ucnt <= 32) {
+			p->nub_c = 0;
+			for (uint32_t i = 0; i < ucnt; i++) {
+				uint32_t e = ubase + 8 * i; int reside = RD16(e), ldst_off = RD16(e + 2); int32_t bias = (int32_t)RD32(e + 4);
+				int at = c19base + ldst_off;
+				if (at >= 0 && at < 256 && reside <= 16) { p->ub_c[p->nub_c].at = (uint8_t)at; p->ub_c[p->nub_c].reside = (uint8_t)reside; p->ub_c[p->nub_c].bias = bias; p->nub_c++; }
+			}
+		} else p->nub_c = -1;
+		uint32_t depcnt = RD32(prog_addr + H_DEPSAMP_COUNT), depbase = RD32(prog_addr + H_DEPSAMP_OFF) ? prog_addr + H_DEPSAMP_OFF + RD32(prog_addr + H_DEPSAMP_OFF) : 0;
+		if (depcnt <= 32) {
+			p->ndep_c = 0;
+			for (uint32_t i = 0; i < depcnt; i++) {
+				uint32_t e = depbase + 4 * i; int rilo = RD16(e), sa_off = RD16(e + 2);
+				int unitn = rilo / 4, word = rilo % 4;
+				if (word == 0) { int at = c19base + sa_off; if (at >= 0 && at < 256 && unitn < 255) { p->dep_c[p->ndep_c].at = (uint8_t)at; p->dep_c[p->ndep_c].unit1 = (uint8_t)(unitn + 1); p->ndep_c++; } }
+			}
+		} else p->ndep_c = -1;
+	}
 	uint32_t flags = RD32(prog_addr + H_FLAGS);
 	p->is_fragment = flags & 1;
 	uint32_t pn = RD32(prog_addr + H_PRIM_INSTR_COUNT), pc = pn ? prog_addr + H_PRIM_OFF + RD32(prog_addr + H_PRIM_OFF) : 0;
@@ -1832,30 +1867,50 @@ static void literals_load(const UsseProgram *p, UsseDraw *d) {
 void usse_setup_registers(const UsseProgram *p, UsseDraw *d, uint32_t def_uniform_buf, const uint32_t ubuf[14]) {
 	uint32_t prog = p->addr;
 	memset(d->sa, 0, sizeof d->sa); memset(d->sa_unit, 0, sizeof d->sa_unit);
-	for (int c = 0; c <= 14; c++) {
-		const int base_sa = p->cont_base[c], size_f32 = p->cont_size[c];   /* (decode_program's, from the header) */
-		if (base_sa < 0 || size_f32 <= 0) continue;
+	for (uint32_t cm = p->cont_mask; cm; cm &= cm - 1u) {
+		const int c = __builtin_ctz(cm);
+		const int base_sa = p->cont_base[c], size_f32 = p->cont_size[c];
 		uint32_t bufaddr = c == 14 ? def_uniform_buf : (ubuf ? ubuf[c] : 0);
 		if (!bufaddr) continue;
-		for (int w = 0; w < size_f32 && base_sa + w < 256 && base_sa + w >= 0; w++) d->sa[base_sa + w].u = RD32(bufaddr + 4 * (uint32_t)w);
+		const int nw = base_sa + size_f32 <= 256 ? size_f32 : 256 - base_sa;
+		const uint8_t *src = (const uint8_t *)G(bufaddr);
+		for (int w = 0; w < nw; w++) { uint32_t v; memcpy(&v, src + 4 * w, 4); d->sa[base_sa + w].u = LE32(v); }
 		if (c == 14 && uniform_filter) uniform_filter(p, prog, d, base_sa, size_f32);
 	}
-	const int c19base = p->cont_base[19] < 0 ? 0 : p->cont_base[19];
-	literals_load(p, d);
-	uint32_t ucnt = RD32(prog + H_UBINFO_COUNT), ubase = RD32(prog + H_UBINFO_OFF) ? prog + H_UBINFO_OFF + RD32(prog + H_UBINFO_OFF) : 0;
-	for (uint32_t i = 0; i < ucnt; i++) {
-		uint32_t e = ubase + 8 * i; int reside = RD16(e); int ldst_off = RD16(e + 2); int32_t bias = (int32_t)RD32(e + 4);
-		uint32_t addr = 0;
-		if (reside <= 13) addr = ubuf ? ubuf[reside] : 0;
-		else if (reside == 14) addr = def_uniform_buf;
-		else if (reside == 16) addr = p->literal_addr;
-		if (addr) { int at = c19base + ldst_off; if (at >= 0 && at < 256) d->sa[at].u = addr + (uint32_t)bias; }
+	if (p->nlit_c >= 0) {
+		for (int i = 0; i < p->nlit_c; i++) d->sa[p->lit_c[i].at].u = p->lit_c[i].val;
+	} else literals_load(p, d);
+	if (p->nub_c >= 0) {
+		for (int i = 0; i < p->nub_c; i++) {
+			const int reside = p->ub_c[i].reside;
+			uint32_t addr = 0;
+			if (reside <= 13) addr = ubuf ? ubuf[reside] : 0;
+			else if (reside == 14) addr = def_uniform_buf;
+			else if (reside == 16) addr = p->literal_addr;
+			if (addr) d->sa[p->ub_c[i].at].u = addr + (uint32_t)p->ub_c[i].bias;
+		}
+	} else {
+		const int c19base = p->cont_base[19] < 0 ? 0 : p->cont_base[19];
+		uint32_t ucnt = RD32(prog + H_UBINFO_COUNT), ubase = RD32(prog + H_UBINFO_OFF) ? prog + H_UBINFO_OFF + RD32(prog + H_UBINFO_OFF) : 0;
+		for (uint32_t i = 0; i < ucnt; i++) {
+			uint32_t e = ubase + 8 * i; int reside = RD16(e); int ldst_off = RD16(e + 2); int32_t bias = (int32_t)RD32(e + 4);
+			uint32_t addr = 0;
+			if (reside <= 13) addr = ubuf ? ubuf[reside] : 0;
+			else if (reside == 14) addr = def_uniform_buf;
+			else if (reside == 16) addr = p->literal_addr;
+			if (addr) { int at = c19base + ldst_off; if (at >= 0 && at < 256) d->sa[at].u = addr + (uint32_t)bias; }
+		}
 	}
-	uint32_t depcnt = RD32(prog + H_DEPSAMP_COUNT), depbase = RD32(prog + H_DEPSAMP_OFF) ? prog + H_DEPSAMP_OFF + RD32(prog + H_DEPSAMP_OFF) : 0;
-	for (uint32_t i = 0; i < depcnt; i++) {
-		uint32_t e = depbase + 4 * i; int rilo = RD16(e), sa_off = RD16(e + 2);
-		int unitn = rilo / 4, word = rilo % 4;
-		if (word == 0) { int at = c19base + sa_off; if (at >= 0 && at < 256 && unitn < 255) d->sa_unit[at] = (uint8_t)(unitn + 1); }   /* the unit, beside the SA words (UsseDraw.sa_unit): those stay 0 */
+	if (p->ndep_c >= 0) {
+		for (int i = 0; i < p->ndep_c; i++) d->sa_unit[p->dep_c[i].at] = p->dep_c[i].unit1;
+	} else {
+		const int c19base = p->cont_base[19] < 0 ? 0 : p->cont_base[19];
+		uint32_t depcnt = RD32(prog + H_DEPSAMP_COUNT), depbase = RD32(prog + H_DEPSAMP_OFF) ? prog + H_DEPSAMP_OFF + RD32(prog + H_DEPSAMP_OFF) : 0;
+		for (uint32_t i = 0; i < depcnt; i++) {
+			uint32_t e = depbase + 4 * i; int rilo = RD16(e), sa_off = RD16(e + 2);
+			int unitn = rilo / 4, word = rilo % 4;
+			if (word == 0) { int at = c19base + sa_off; if (at >= 0 && at < 256 && unitn < 255) d->sa_unit[at] = (uint8_t)(unitn + 1); }
+		}
 	}
 }
 void usse_pack_attr(UsseInst *inst, const UsseAttrSlot *slot, const float comps[4], const void *raw, int rawlen) {

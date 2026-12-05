@@ -413,7 +413,12 @@ static inline double NANCHKD(double x) {
 #define NAN_HALF(m) 0x7fc00000u
 #endif
 /* NEON floating point always runs in the "standard FPSCR" mode: denormals flushed to zero */
-#if defined(__WIIU__) && !defined(RECOMP_SOFT_FZ)
+#if defined(__WIIU__) && defined(RECOMP_FAST_FZF)
+/* RECOMP_FAST_FZF: skip per-lane denormal checks in NEON FZF while keeping default NaN (0x7fc00000);
+ * FZFIN skips redundant input/intermediate NaN checks (IEEE-754 propagates any input NaN to the final FZF) */
+static inline float FZF(float x) { return __builtin_expect(x != x, 0) ? __builtin_nanf("") : x; }
+#define FZFIN(x) (x)
+#elif defined(__WIIU__) && !defined(RECOMP_SOFT_FZ)
 /* The Wii U (2026-12-01): the same result as below -- a denormal becomes zero of its sign, a NaN the default NaN -- from float
  * compares alone. Below, the float went through memory to an integer register and back for every operand and result (the 750
  * has no move between the two): the bulk of the game's float time. (Passing every value unchanged, with the FPU's non-IEEE
@@ -432,6 +437,9 @@ static inline float FZF(float x) {   /* and NaNs become the default NaN (NEON's 
 	else if ((b & 0x7f800000u) == 0x7f800000u && (b & 0x7fffff)) b = NAN_PASS(b);
 	memcpy(&x, &b, 4); return x;
 }
+#endif
+#ifndef FZFIN
+#define FZFIN(x) FZF(x)
 #endif
 static inline float B2F(uint32_t b) { float x; memcpy(&x, &b, 4); return x; }
 static inline uint32_t F2B(float x) { uint32_t b; memcpy(&b, &x, 4); return b; }
@@ -766,13 +774,6 @@ extern void recomp_trace(Cpu *c, uint32_t addr);
 typedef struct { Cpu *c; uint32_t prev; } RecompProfFrame;
 static inline void recomp_prof_leave(RecompProfFrame *f) { f->c->prof_fn = f->prev; }
 #define ENTER(c, a) RecompProfFrame recomp_pf_ __attribute__((cleanup(recomp_prof_leave))) = { (c), (c)->prof_fn }; (c)->prof_fn = (a)
-#elif defined(RECOMP_COVER) && !defined(RECOMP_VERIFY)
-/* -DRECOMP_COVER (the Wii U's NATIV_COVER=1 build, 2026-12-04): each function writes its address into a slot of a table on entry
- * (a constant store: the slot is the address hashed at compile time), and the watch thread (stubs.c wiiu_cover_scan) logs each
- * function the first time it runs -- what one run reaches and another never does (GoW II's cave wall: Cemu against the console) */
-#define RECOMP_COV_BITS 17
-extern uint32_t recomp_cov[1u << RECOMP_COV_BITS];
-#define ENTER(c, a) ((void)(c), recomp_cov[((uint32_t)(a) * 2654435761u) >> (32 - RECOMP_COV_BITS)] = (uint32_t)(a))
 #elif defined(RECOMP_VERIFY)
 extern void recomp_enter(Cpu *c, uint32_t addr);
 #define ENTER(c, a) recomp_enter(c, a)
