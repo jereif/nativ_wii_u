@@ -1922,9 +1922,9 @@ def reg_locals(lines, head):
             for pat, sub in _CALLS: l = pat.sub(sub, l)
         body.append(l)
     if ABI_CALLS[0]:   # (--abi-calls) the calls to functions that keep the AAPCS: only what a call passes or changes
-        cu = [n for n in used if n in (0, 1, 2, 3, 12, 13, 14)]; cv = [k for k in vd if k < 8]
+        cu = [n for n in used if n in (0, 1, 2, 3, 12, 13, 14)]; cu_in = [n for n in cu if n not in (12, 14)]; cv = [k for k in vd if k < 8]
         soc = " ".join([f"c->r[{n}] = gr{n};" for n in cu] + ([f"c->{f} = F.{f};" for f in "nzcv"] if flags else []) + [f"c->vfp.d[{k}] = V.d[{k}];" for k in cv])
-        sic = " ".join([f"gr{n} = c->r[{n}];" for n in cu] + ([f"F.{f} = c->{f};" for f in "nzcv"] if flags else []) + [f"V.d[{k}] = c->vfp.d[{k}];" for k in cv])
+        sic = " ".join([f"gr{n} = c->r[{n}];" for n in cu_in] + ([f"F.{f} = c->{f};" for f in "nzcv"] if flags else []) + [f"V.d[{k}] = c->vfp.d[{k}];" for k in cv])
         body = [_ABI_CALL.sub(lambda m: f"{{ RSOC {m.group(1)} RSIC }}" if ABI_SAFE.get(int(m.group(2), 16)) else m.group(0), l) for l in body]
         if ABI_INDIRECT[0]: body = [_ABI_INDIRECT.sub("if (f) { RSOC f(c); RSIC }", l) for l in body]
     so = " ".join([f"c->r[{n}] = gr{n};" for n in used] + ([f"c->{f} = F.{f};" for f in "nzcv"] if flags else []) + [f"c->vfp.d[{k}] = V.d[{k}];" for k in vd])
@@ -2305,10 +2305,41 @@ def main():
             ok, taken = abi_indirect_ok(fns, blocks)
             print("--abi-indirect: " + ("no function that breaks the AAPCS has its address taken: indirect calls take the short form" if ok else f"{len(taken)} such functions have their address taken ({', '.join(hex(a) for a in taken[:6])}...): indirect calls keep the full form"), file=sys.stderr)
             ABI_INDIRECT[0] = ok
+    ppc_asm = "--ppc-asm" in sys.argv
+    asm_entries = set()
+    asm_base = sys.argv[2][:-2] if sys.argv[2].endswith(".c") else sys.argv[2]
+    if ppc_asm:
+        from collections import Counter as _Ctr
+        from ppc_emit import emit_ppc_function, PpcFallback
+        fb_reasons = _Ctr()
+        for f in fns:
+            try:
+                emit_ppc_function(f, eset, asm_entries, stubs, SETJMP_STUBS, HOOKS, IHOOKS)
+                asm_entries.add(f.entry)
+            except PpcFallback as e:
+                fb_reasons[str(e)] += 1
+        nasm_parts = 4 if nsplit else 1
+        asm_parts = [[] for _ in range(nasm_parts)]
+        asm_insns = 0
+        for idx_f, f in enumerate(f for f in fns if f.entry in asm_entries):
+            asm_parts[idx_f % nasm_parts] += emit_ppc_function(f, eset, asm_entries, stubs, SETJMP_STUBS, HOOKS, IHOOKS)
+            asm_insns += len(f.insns)
+        for j in range(nasm_parts):
+            write_if_changed(f"{asm_base}_ppc{j}.S", "\n".join(asm_parts[j]) + "\n")
+        j = nasm_parts
+        while os.path.exists(f"{asm_base}_ppc{j}.S"): os.remove(f"{asm_base}_ppc{j}.S"); j += 1
+        top_fb = ", ".join(f"{r}:{c}" for r, c in fb_reasons.most_common(8))
+        print(f"--ppc-asm: {len(asm_entries)} of {len(fns)} functions ({asm_insns} insns) emitted as PowerPC ASM; top fallbacks: {top_fb}", file=sys.stderr)
+    else:
+        j = 0
+        while os.path.exists(f"{asm_base}_ppc{j}.S"): os.remove(f"{asm_base}_ppc{j}.S"); j += 1
     for f in fns:
-        body = f.build()
         n_insns = len(f.insns)
         total += n_insns
+        if f.entry in asm_entries:
+            f.insns, f.lines, f.prefix = (), [], []
+            continue
+        body = f.build()
         bad += f.unimpl
         f.insns, f.lines, f.prefix = (), [], []
         if nsplit:

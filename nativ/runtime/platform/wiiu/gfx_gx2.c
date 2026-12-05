@@ -2205,31 +2205,43 @@ int gx2_backend_step(int ms) {
 	const uint64_t until = plat_now_us() + (uint64_t)ms * 1000u;
 	int ran = 0;
 	for (;;) {
-		pthread_mutex_lock(&q_m);
-		while (q_r == __atomic_load_n(&q_w, __ATOMIC_ACQUIRE) && !want_space) {
-			const uint64_t now = plat_now_us(); if (now >= until) break;
-			struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-			uint64_t ns = (uint64_t)ts.tv_nsec + (until - now) * 1000u; ts.tv_sec += (time_t)(ns / 1000000000u); ts.tv_nsec = (long)(ns % 1000000000u);
-			__atomic_store_n(&q_waiting, 1, __ATOMIC_RELAXED); __atomic_thread_fence(__ATOMIC_SEQ_CST);
-			if (q_r == __atomic_load_n(&q_w, __ATOMIC_ACQUIRE)) pthread_cond_timedwait(&q_cv, &q_m, &ts);
-			__atomic_store_n(&q_waiting, 0, __ATOMIC_RELAXED);
-		}
-		if (q_r == __atomic_load_n(&q_w, __ATOMIC_ACQUIRE)) {
-			const int ws = want_space; want_space = 0;
-			pthread_mutex_unlock(&q_m);
-			if (ws) {   /* the game wants room: everything run so far, once the GPU has done it */
-				const uint64_t t = tnow(); GX2Flush(); GX2DrawDone(); pm.space_wait += tnow() - t; ran = 0;
-				pthread_mutex_lock(&q_m); if (exec_head > a_tail) a_tail = exec_head; __atomic_store_n(&a_tail32, (uint32_t)a_tail, __ATOMIC_RELEASE); pthread_cond_broadcast(&space_cv); pthread_mutex_unlock(&q_m);
-				continue;
+		Cmd c;
+		uint32_t qw = __atomic_load_n(&q_w, __ATOMIC_ACQUIRE);
+		if (q_r != qw) {
+			/* lock-free fast path (single consumer: only the main thread moves q_r) */
+			c = q[q_r % QN]; __atomic_store_n(&q_r, q_r + 1, __ATOMIC_RELEASE);
+			gx2_main_at = c.type == C_DRAW ? "draw" : c.type == C_SCENE ? "scene" : c.type == C_PRESENT ? "present" : c.type == C_END ? "scene end" : "depth texture";
+			inv_snap = q[(qw - 1) % QN].head;
+			if (__builtin_expect(__atomic_load_n(&space_waiters, __ATOMIC_RELAXED) != 0, 0)) {
+				pthread_mutex_lock(&q_m); if (space_waiters) pthread_cond_broadcast(&space_cv); pthread_mutex_unlock(&q_m);
 			}
-			if (ran) GX2Flush();   /* (idle: what was queued goes to the GPU) */
-			return 0;
+		} else {
+			pthread_mutex_lock(&q_m);
+			while (q_r == __atomic_load_n(&q_w, __ATOMIC_ACQUIRE) && !want_space) {
+				const uint64_t now = plat_now_us(); if (now >= until) break;
+				struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+				uint64_t ns = (uint64_t)ts.tv_nsec + (until - now) * 1000u; ts.tv_sec += (time_t)(ns / 1000000000u); ts.tv_nsec = (long)(ns % 1000000000u);
+				__atomic_store_n(&q_waiting, 1, __ATOMIC_RELAXED); __atomic_thread_fence(__ATOMIC_SEQ_CST);
+				if (q_r == __atomic_load_n(&q_w, __ATOMIC_ACQUIRE)) pthread_cond_timedwait(&q_cv, &q_m, &ts);
+				__atomic_store_n(&q_waiting, 0, __ATOMIC_RELAXED);
+			}
+			if (q_r == __atomic_load_n(&q_w, __ATOMIC_ACQUIRE)) {
+				const int ws = want_space; want_space = 0;
+				pthread_mutex_unlock(&q_m);
+				if (ws) {   /* the game wants room: everything run so far, once the GPU has done it */
+					const uint64_t t = tnow(); GX2Flush(); GX2DrawDone(); pm.space_wait += tnow() - t; ran = 0;
+					pthread_mutex_lock(&q_m); if (exec_head > a_tail) a_tail = exec_head; __atomic_store_n(&a_tail32, (uint32_t)a_tail, __ATOMIC_RELEASE); pthread_cond_broadcast(&space_cv); pthread_mutex_unlock(&q_m);
+					continue;
+				}
+				if (ran) GX2Flush();   /* (idle: what was queued goes to the GPU) */
+				return 0;
+			}
+			c = q[q_r % QN]; __atomic_store_n(&q_r, q_r + 1, __ATOMIC_RELEASE);
+			gx2_main_at = c.type == C_DRAW ? "draw" : c.type == C_SCENE ? "scene" : c.type == C_PRESENT ? "present" : c.type == C_END ? "scene end" : "depth texture";
+			inv_snap = q[(__atomic_load_n(&q_w, __ATOMIC_ACQUIRE) - 1) % QN].head;
+			if (space_waiters) pthread_cond_broadcast(&space_cv);
+			pthread_mutex_unlock(&q_m);
 		}
-		Cmd c = q[q_r % QN]; __atomic_store_n(&q_r, q_r + 1, __ATOMIC_RELEASE);
-		gx2_main_at = c.type == C_DRAW ? "draw" : c.type == C_SCENE ? "scene" : c.type == C_PRESENT ? "present" : c.type == C_END ? "scene end" : "depth texture";
-		inv_snap = q[(__atomic_load_n(&q_w, __ATOMIC_ACQUIRE) - 1) % QN].head;
-		if (space_waiters) pthread_cond_broadcast(&space_cv);
-		pthread_mutex_unlock(&q_m);
 		ran = 1;
 		const uint64_t tc = tnow(); pm.cmds++;
 		if (!gpu_ts_open && gpu_prof()) { gpu_ts_open = 1; GX2SampleBottomGPUCycle(&gpu_ts[0]); }   /* (the frame's first command: the GPU's clock when it gets there) */

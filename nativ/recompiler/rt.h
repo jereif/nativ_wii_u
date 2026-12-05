@@ -441,6 +441,295 @@ static inline float FZF(float x) {   /* and NaNs become the default NaN (NEON's 
 #ifndef FZFIN
 #define FZFIN(x) FZF(x)
 #endif
+/* Espresso Paired-Singles NEON .f32 helpers (NATIV_WIIU_PS=1): 2 floats/op via psq_l/ps_add/ps_sub/ps_mul/ps_muls0/1/psq_st,
+ * with out-of-line cold NaN canonicalization (default NaN 0x7fc00000). On Wii U big-endian, d[k] holds [lane 1, lane 0]
+ * so ps0 = lane 1 and ps1 = lane 0 (scalar lane 0 -> ps_muls1, lane 1 -> ps_muls0). */
+#if defined(__WIIU__) && defined(RECOMP_WIIU_PS)
+extern void recomp_ps_fix_nan2(uint64_t *d);
+extern void recomp_ps_fix_nan4(uint64_t *d0, uint64_t *d1);
+#define RECOMP_DEF_PS_BIN2(NAME, OP) \
+static inline void NAME(uint64_t *d, const uint64_t *a, const uint64_t *b) { \
+	double va, vb; \
+	__asm__ goto ( \
+		"psq_l %[va], 0(%[pa]), 0, 0\n\t" \
+		"psq_l %[vb], 0(%[pb]), 0, 0\n\t" \
+		OP " %[va], %[va], %[vb]\n\t" \
+		"psq_st %[va], 0(%[pd]), 0, 0\n\t" \
+		"ps_cmpu0 cr0, %[va], %[va]\n\t" \
+		"ps_cmpu1 cr7, %[va], %[va]\n\t" \
+		"cror 3, 3, 31\n\t" \
+		"bun- %l[nan_fix]" \
+		: [va]"=&f"(va), [vb]"=&f"(vb), "=m"(*d) \
+		: [pd]"b"(d), [pa]"b"(a), [pb]"b"(b), "m"(*a), "m"(*b) \
+		: "cr0", "cr7" : nan_fix); \
+	return; \
+nan_fix: recomp_ps_fix_nan2(d); \
+}
+#define RECOMP_DEF_PS_BIN4(NAME, OP) \
+static inline void NAME(uint64_t *d0, uint64_t *d1, const uint64_t *a0, const uint64_t *a1, const uint64_t *b0, const uint64_t *b1) { \
+	double va0, va1, vb0, vb1; \
+	__asm__ goto ( \
+		"psq_l %[va0], 0(%[pa]), 0, 0\n\t" \
+		"psq_l %[vb0], 0(%[pb]), 0, 0\n\t" \
+		"psq_l %[va1], 8(%[pa]), 0, 0\n\t" \
+		"psq_l %[vb1], 8(%[pb]), 0, 0\n\t" \
+		OP " %[va0], %[va0], %[vb0]\n\t" \
+		OP " %[va1], %[va1], %[vb1]\n\t" \
+		"psq_st %[va0], 0(%[pd]), 0, 0\n\t" \
+		"psq_st %[va1], 8(%[pd]), 0, 0\n\t" \
+		"ps_cmpu0 cr0, %[va0], %[va0]\n\t" \
+		"ps_cmpu1 cr7, %[va0], %[va0]\n\t" \
+		"cror 3, 3, 31\n\t" \
+		"ps_cmpu0 cr6, %[va1], %[va1]\n\t" \
+		"ps_cmpu1 cr7, %[va1], %[va1]\n\t" \
+		"cror 27, 27, 31\n\t" \
+		"cror 3, 3, 27\n\t" \
+		"bun- %l[nan_fix]" \
+		: [va0]"=&f"(va0), [va1]"=&f"(va1), [vb0]"=&f"(vb0), [vb1]"=&f"(vb1), "=m"(*d0), "=m"(*d1) \
+		: [pd]"b"(d0), [pa]"b"(a0), [pb]"b"(b0), "m"(*a0), "m"(*a1), "m"(*b0), "m"(*b1) \
+		: "cr0", "cr6", "cr7" : nan_fix); \
+	return; \
+nan_fix: recomp_ps_fix_nan4(d0, d1); \
+}
+#define RECOMP_DEF_PS_MLA2(NAME, OP) \
+static inline void NAME(uint64_t *d, const uint64_t *a, const uint64_t *b) { \
+	double va, vb, vd; \
+	__asm__ goto ( \
+		"psq_l %[va], 0(%[pa]), 0, 0\n\t" \
+		"psq_l %[vb], 0(%[pb]), 0, 0\n\t" \
+		"psq_l %[vd], 0(%[pd]), 0, 0\n\t" \
+		"ps_mul %[va], %[va], %[vb]\n\t" \
+		OP " %[vd], %[vd], %[va]\n\t" \
+		"psq_st %[vd], 0(%[pd]), 0, 0\n\t" \
+		"ps_cmpu0 cr0, %[vd], %[vd]\n\t" \
+		"ps_cmpu1 cr7, %[vd], %[vd]\n\t" \
+		"cror 3, 3, 31\n\t" \
+		"bun- %l[nan_fix]" \
+		: [va]"=&f"(va), [vb]"=&f"(vb), [vd]"=&f"(vd), "+m"(*d) \
+		: [pd]"b"(d), [pa]"b"(a), [pb]"b"(b), "m"(*a), "m"(*b) \
+		: "cr0", "cr7" : nan_fix); \
+	return; \
+nan_fix: recomp_ps_fix_nan2(d); \
+}
+#define RECOMP_DEF_PS_MLA4(NAME, OP) \
+static inline void NAME(uint64_t *d0, uint64_t *d1, const uint64_t *a0, const uint64_t *a1, const uint64_t *b0, const uint64_t *b1) { \
+	double va0, va1, vb0, vb1, vd0, vd1; \
+	__asm__ goto ( \
+		"psq_l %[va0], 0(%[pa]), 0, 0\n\t" \
+		"psq_l %[vb0], 0(%[pb]), 0, 0\n\t" \
+		"psq_l %[vd0], 0(%[pd]), 0, 0\n\t" \
+		"psq_l %[va1], 8(%[pa]), 0, 0\n\t" \
+		"psq_l %[vb1], 8(%[pb]), 0, 0\n\t" \
+		"psq_l %[vd1], 8(%[pd]), 0, 0\n\t" \
+		"ps_mul %[va0], %[va0], %[vb0]\n\t" \
+		"ps_mul %[va1], %[va1], %[vb1]\n\t" \
+		OP " %[vd0], %[vd0], %[va0]\n\t" \
+		OP " %[vd1], %[vd1], %[va1]\n\t" \
+		"psq_st %[vd0], 0(%[pd]), 0, 0\n\t" \
+		"psq_st %[vd1], 8(%[pd]), 0, 0\n\t" \
+		"ps_cmpu0 cr0, %[vd0], %[vd0]\n\t" \
+		"ps_cmpu1 cr7, %[vd0], %[vd0]\n\t" \
+		"cror 3, 3, 31\n\t" \
+		"ps_cmpu0 cr6, %[vd1], %[vd1]\n\t" \
+		"ps_cmpu1 cr7, %[vd1], %[vd1]\n\t" \
+		"cror 27, 27, 31\n\t" \
+		"cror 3, 3, 27\n\t" \
+		"bun- %l[nan_fix]" \
+		: [va0]"=&f"(va0), [va1]"=&f"(va1), [vb0]"=&f"(vb0), [vb1]"=&f"(vb1), [vd0]"=&f"(vd0), [vd1]"=&f"(vd1), "+m"(*d0), "+m"(*d1) \
+		: [pd]"b"(d0), [pa]"b"(a0), [pb]"b"(b0), "m"(*a0), "m"(*a1), "m"(*b0), "m"(*b1) \
+		: "cr0", "cr6", "cr7" : nan_fix); \
+	return; \
+nan_fix: recomp_ps_fix_nan4(d0, d1); \
+}
+#define RECOMP_DEF_PS_MULS2(NAME, MULOP) \
+static inline void NAME(uint64_t *d, const uint64_t *a, const uint64_t *s) { \
+	double va, sc; \
+	__asm__ goto ( \
+		"psq_l %[va], 0(%[pa]), 0, 0\n\t" \
+		"psq_l %[sc], 0(%[ps]), 0, 0\n\t" \
+		MULOP " %[va], %[va], %[sc]\n\t" \
+		"psq_st %[va], 0(%[pd]), 0, 0\n\t" \
+		"ps_cmpu0 cr0, %[va], %[va]\n\t" \
+		"ps_cmpu1 cr7, %[va], %[va]\n\t" \
+		"cror 3, 3, 31\n\t" \
+		"bun- %l[nan_fix]" \
+		: [va]"=&f"(va), [sc]"=&f"(sc), "=m"(*d) \
+		: [pd]"b"(d), [pa]"b"(a), [ps]"b"(s), "m"(*a), "m"(*s) \
+		: "cr0", "cr7" : nan_fix); \
+	return; \
+nan_fix: recomp_ps_fix_nan2(d); \
+}
+#define RECOMP_DEF_PS_MULS4(NAME, MULOP) \
+static inline void NAME(uint64_t *d0, uint64_t *d1, const uint64_t *a0, const uint64_t *a1, const uint64_t *s) { \
+	double va0, va1, sc; \
+	__asm__ goto ( \
+		"psq_l %[sc], 0(%[ps]), 0, 0\n\t" \
+		"psq_l %[va0], 0(%[pa]), 0, 0\n\t" \
+		"psq_l %[va1], 8(%[pa]), 0, 0\n\t" \
+		MULOP " %[va0], %[va0], %[sc]\n\t" \
+		MULOP " %[va1], %[va1], %[sc]\n\t" \
+		"psq_st %[va0], 0(%[pd]), 0, 0\n\t" \
+		"psq_st %[va1], 8(%[pd]), 0, 0\n\t" \
+		"ps_cmpu0 cr0, %[va0], %[va0]\n\t" \
+		"ps_cmpu1 cr7, %[va0], %[va0]\n\t" \
+		"cror 3, 3, 31\n\t" \
+		"ps_cmpu0 cr6, %[va1], %[va1]\n\t" \
+		"ps_cmpu1 cr7, %[va1], %[va1]\n\t" \
+		"cror 27, 27, 31\n\t" \
+		"cror 3, 3, 27\n\t" \
+		"bun- %l[nan_fix]" \
+		: [va0]"=&f"(va0), [va1]"=&f"(va1), [sc]"=&f"(sc), "=m"(*d0), "=m"(*d1) \
+		: [pd]"b"(d0), [pa]"b"(a0), [ps]"b"(s), "m"(*a0), "m"(*a1), "m"(*s) \
+		: "cr0", "cr6", "cr7" : nan_fix); \
+	return; \
+nan_fix: recomp_ps_fix_nan4(d0, d1); \
+}
+#define RECOMP_DEF_PS_MLAS2(NAME, MULOP, ADDOP) \
+static inline void NAME(uint64_t *d, const uint64_t *a, const uint64_t *s) { \
+	double va, vd, sc; \
+	__asm__ goto ( \
+		"psq_l %[sc], 0(%[ps]), 0, 0\n\t" \
+		"psq_l %[va], 0(%[pa]), 0, 0\n\t" \
+		"psq_l %[vd], 0(%[pd]), 0, 0\n\t" \
+		MULOP " %[va], %[va], %[sc]\n\t" \
+		ADDOP " %[vd], %[vd], %[va]\n\t" \
+		"psq_st %[vd], 0(%[pd]), 0, 0\n\t" \
+		"ps_cmpu0 cr0, %[vd], %[vd]\n\t" \
+		"ps_cmpu1 cr7, %[vd], %[vd]\n\t" \
+		"cror 3, 3, 31\n\t" \
+		"bun- %l[nan_fix]" \
+		: [va]"=&f"(va), [vd]"=&f"(vd), [sc]"=&f"(sc), "+m"(*d) \
+		: [pd]"b"(d), [pa]"b"(a), [ps]"b"(s), "m"(*a), "m"(*s) \
+		: "cr0", "cr7" : nan_fix); \
+	return; \
+nan_fix: recomp_ps_fix_nan2(d); \
+}
+#define RECOMP_DEF_PS_MLAS4(NAME, MULOP, ADDOP) \
+static inline void NAME(uint64_t *d0, uint64_t *d1, const uint64_t *a0, const uint64_t *a1, const uint64_t *s) { \
+	double va0, va1, vd0, vd1, sc; \
+	__asm__ goto ( \
+		"psq_l %[sc], 0(%[ps]), 0, 0\n\t" \
+		"psq_l %[va0], 0(%[pa]), 0, 0\n\t" \
+		"psq_l %[vd0], 0(%[pd]), 0, 0\n\t" \
+		"psq_l %[va1], 8(%[pa]), 0, 0\n\t" \
+		"psq_l %[vd1], 8(%[pd]), 0, 0\n\t" \
+		MULOP " %[va0], %[va0], %[sc]\n\t" \
+		MULOP " %[va1], %[va1], %[sc]\n\t" \
+		ADDOP " %[vd0], %[vd0], %[va0]\n\t" \
+		ADDOP " %[vd1], %[vd1], %[va1]\n\t" \
+		"psq_st %[vd0], 0(%[pd]), 0, 0\n\t" \
+		"psq_st %[vd1], 8(%[pd]), 0, 0\n\t" \
+		"ps_cmpu0 cr0, %[vd0], %[vd0]\n\t" \
+		"ps_cmpu1 cr7, %[vd0], %[vd0]\n\t" \
+		"cror 3, 3, 31\n\t" \
+		"ps_cmpu0 cr6, %[vd1], %[vd1]\n\t" \
+		"ps_cmpu1 cr7, %[vd1], %[vd1]\n\t" \
+		"cror 27, 27, 31\n\t" \
+		"cror 3, 3, 27\n\t" \
+		"bun- %l[nan_fix]" \
+		: [va0]"=&f"(va0), [va1]"=&f"(va1), [vd0]"=&f"(vd0), [vd1]"=&f"(vd1), [sc]"=&f"(sc), "+m"(*d0), "+m"(*d1) \
+		: [pd]"b"(d0), [pa]"b"(a0), [ps]"b"(s), "m"(*a0), "m"(*a1), "m"(*s) \
+		: "cr0", "cr6", "cr7" : nan_fix); \
+	return; \
+nan_fix: recomp_ps_fix_nan4(d0, d1); \
+}
+RECOMP_DEF_PS_BIN2(PS_VADD2, "ps_add")
+RECOMP_DEF_PS_BIN2(PS_VSUB2, "ps_sub")
+RECOMP_DEF_PS_BIN2(PS_VMUL2, "ps_mul")
+RECOMP_DEF_PS_BIN4(PS_VADD4, "ps_add")
+RECOMP_DEF_PS_BIN4(PS_VSUB4, "ps_sub")
+RECOMP_DEF_PS_BIN4(PS_VMUL4, "ps_mul")
+RECOMP_DEF_PS_MLA2(PS_VMLA2, "ps_add")
+RECOMP_DEF_PS_MLA2(PS_VMLS2, "ps_sub")
+RECOMP_DEF_PS_MLA4(PS_VMLA4, "ps_add")
+RECOMP_DEF_PS_MLA4(PS_VMLS4, "ps_sub")
+RECOMP_DEF_PS_MULS2(PS_VMUL_S2_0, "ps_muls1")
+RECOMP_DEF_PS_MULS2(PS_VMUL_S2_1, "ps_muls0")
+RECOMP_DEF_PS_MULS4(PS_VMUL_S4_0, "ps_muls1")
+RECOMP_DEF_PS_MULS4(PS_VMUL_S4_1, "ps_muls0")
+RECOMP_DEF_PS_MLAS2(PS_VMLA_S2_0, "ps_muls1", "ps_add")
+RECOMP_DEF_PS_MLAS2(PS_VMLA_S2_1, "ps_muls0", "ps_add")
+RECOMP_DEF_PS_MLAS2(PS_VMLS_S2_0, "ps_muls1", "ps_sub")
+RECOMP_DEF_PS_MLAS2(PS_VMLS_S2_1, "ps_muls0", "ps_sub")
+RECOMP_DEF_PS_MLAS4(PS_VMLA_S4_0, "ps_muls1", "ps_add")
+RECOMP_DEF_PS_MLAS4(PS_VMLA_S4_1, "ps_muls0", "ps_add")
+RECOMP_DEF_PS_MLAS4(PS_VMLS_S4_0, "ps_muls1", "ps_sub")
+RECOMP_DEF_PS_MLAS4(PS_VMLS_S4_1, "ps_muls0", "ps_sub")
+#else
+#define RECOMP_DEF_PS_BIN2(NAME, OP) \
+static inline void NAME(uint64_t *d, const uint64_t *a, const uint64_t *b) { \
+	const float *fa = (const float *)a, *fb = (const float *)b; float *fd = (float *)d; \
+	float t0 = FZF(FZFIN(fa[0]) OP FZFIN(fb[0])), t1 = FZF(FZFIN(fa[1]) OP FZFIN(fb[1])); fd[0] = t0; fd[1] = t1; \
+}
+#define RECOMP_DEF_PS_BIN4(NAME, OP) \
+static inline void NAME(uint64_t *d0, uint64_t *d1, const uint64_t *a0, const uint64_t *a1, const uint64_t *b0, const uint64_t *b1) { \
+	const float *fa0 = (const float *)a0, *fa1 = (const float *)a1, *fb0 = (const float *)b0, *fb1 = (const float *)b1; \
+	float *fd0 = (float *)d0, *fd1 = (float *)d1; \
+	float t0 = FZF(FZFIN(fa0[0]) OP FZFIN(fb0[0])), t1 = FZF(FZFIN(fa0[1]) OP FZFIN(fb0[1])); \
+	float t2 = FZF(FZFIN(fa1[0]) OP FZFIN(fb1[0])), t3 = FZF(FZFIN(fa1[1]) OP FZFIN(fb1[1])); \
+	fd0[0] = t0; fd0[1] = t1; fd1[0] = t2; fd1[1] = t3; \
+}
+#define RECOMP_DEF_PS_MLA2(NAME, OP) \
+static inline void NAME(uint64_t *d, const uint64_t *a, const uint64_t *b) { \
+	const float *fa = (const float *)a, *fb = (const float *)b; float *fd = (float *)d; \
+	float t0 = FZF(FZFIN(fd[0]) OP FZFIN(FZFIN(fa[0]) * FZFIN(fb[0]))), t1 = FZF(FZFIN(fd[1]) OP FZFIN(FZFIN(fa[1]) * FZFIN(fb[1]))); \
+	fd[0] = t0; fd[1] = t1; \
+}
+#define RECOMP_DEF_PS_MLA4(NAME, OP) \
+static inline void NAME(uint64_t *d0, uint64_t *d1, const uint64_t *a0, const uint64_t *a1, const uint64_t *b0, const uint64_t *b1) { \
+	const float *fa0 = (const float *)a0, *fa1 = (const float *)a1, *fb0 = (const float *)b0, *fb1 = (const float *)b1; \
+	float *fd0 = (float *)d0, *fd1 = (float *)d1; \
+	float t0 = FZF(FZFIN(fd0[0]) OP FZFIN(FZFIN(fa0[0]) * FZFIN(fb0[0]))), t1 = FZF(FZFIN(fd0[1]) OP FZFIN(FZFIN(fa0[1]) * FZFIN(fb0[1]))); \
+	float t2 = FZF(FZFIN(fd1[0]) OP FZFIN(FZFIN(fa1[0]) * FZFIN(fb1[0]))), t3 = FZF(FZFIN(fd1[1]) OP FZFIN(FZFIN(fa1[1]) * FZFIN(fb1[1]))); \
+	fd0[0] = t0; fd0[1] = t1; fd1[0] = t2; fd1[1] = t3; \
+}
+#define RECOMP_DEF_PS_MULS2(NAME, LANE) \
+static inline void NAME(uint64_t *d, const uint64_t *a, const uint64_t *s) { \
+	const float *fa = (const float *)a; float sc = FZFIN(((const float *)s)[VS(LANE)]), *fd = (float *)d; \
+	float t0 = FZF(FZFIN(fa[0]) * sc), t1 = FZF(FZFIN(fa[1]) * sc); fd[0] = t0; fd[1] = t1; \
+}
+#define RECOMP_DEF_PS_MULS4(NAME, LANE) \
+static inline void NAME(uint64_t *d0, uint64_t *d1, const uint64_t *a0, const uint64_t *a1, const uint64_t *s) { \
+	const float *fa0 = (const float *)a0, *fa1 = (const float *)a1; float sc = FZFIN(((const float *)s)[VS(LANE)]), *fd0 = (float *)d0, *fd1 = (float *)d1; \
+	float t0 = FZF(FZFIN(fa0[0]) * sc), t1 = FZF(FZFIN(fa0[1]) * sc), t2 = FZF(FZFIN(fa1[0]) * sc), t3 = FZF(FZFIN(fa1[1]) * sc); \
+	fd0[0] = t0; fd0[1] = t1; fd1[0] = t2; fd1[1] = t3; \
+}
+#define RECOMP_DEF_PS_MLAS2(NAME, LANE, OP) \
+static inline void NAME(uint64_t *d, const uint64_t *a, const uint64_t *s) { \
+	const float *fa = (const float *)a; float sc = FZFIN(((const float *)s)[VS(LANE)]), *fd = (float *)d; \
+	float t0 = FZF(FZFIN(fd[0]) OP FZFIN(FZFIN(fa[0]) * sc)), t1 = FZF(FZFIN(fd[1]) OP FZFIN(FZFIN(fa[1]) * sc)); \
+	fd[0] = t0; fd[1] = t1; \
+}
+#define RECOMP_DEF_PS_MLAS4(NAME, LANE, OP) \
+static inline void NAME(uint64_t *d0, uint64_t *d1, const uint64_t *a0, const uint64_t *a1, const uint64_t *s) { \
+	const float *fa0 = (const float *)a0, *fa1 = (const float *)a1; float sc = FZFIN(((const float *)s)[VS(LANE)]), *fd0 = (float *)d0, *fd1 = (float *)d1; \
+	float t0 = FZF(FZFIN(fd0[0]) OP FZFIN(FZFIN(fa0[0]) * sc)), t1 = FZF(FZFIN(fd0[1]) OP FZFIN(FZFIN(fa0[1]) * sc)); \
+	float t2 = FZF(FZFIN(fd1[0]) OP FZFIN(FZFIN(fa1[0]) * sc)), t3 = FZF(FZFIN(fd1[1]) OP FZFIN(FZFIN(fa1[1]) * sc)); \
+	fd0[0] = t0; fd0[1] = t1; fd1[0] = t2; fd1[1] = t3; \
+}
+RECOMP_DEF_PS_BIN2(PS_VADD2, +)
+RECOMP_DEF_PS_BIN2(PS_VSUB2, -)
+RECOMP_DEF_PS_BIN2(PS_VMUL2, *)
+RECOMP_DEF_PS_BIN4(PS_VADD4, +)
+RECOMP_DEF_PS_BIN4(PS_VSUB4, -)
+RECOMP_DEF_PS_BIN4(PS_VMUL4, *)
+RECOMP_DEF_PS_MLA2(PS_VMLA2, +)
+RECOMP_DEF_PS_MLA2(PS_VMLS2, -)
+RECOMP_DEF_PS_MLA4(PS_VMLA4, +)
+RECOMP_DEF_PS_MLA4(PS_VMLS4, -)
+RECOMP_DEF_PS_MULS2(PS_VMUL_S2_0, 0)
+RECOMP_DEF_PS_MULS2(PS_VMUL_S2_1, 1)
+RECOMP_DEF_PS_MULS4(PS_VMUL_S4_0, 0)
+RECOMP_DEF_PS_MULS4(PS_VMUL_S4_1, 1)
+RECOMP_DEF_PS_MLAS2(PS_VMLA_S2_0, 0, +)
+RECOMP_DEF_PS_MLAS2(PS_VMLA_S2_1, 1, +)
+RECOMP_DEF_PS_MLAS2(PS_VMLS_S2_0, 0, -)
+RECOMP_DEF_PS_MLAS2(PS_VMLS_S2_1, 1, -)
+RECOMP_DEF_PS_MLAS4(PS_VMLA_S4_0, 0, +)
+RECOMP_DEF_PS_MLAS4(PS_VMLA_S4_1, 1, +)
+RECOMP_DEF_PS_MLAS4(PS_VMLS_S4_0, 0, -)
+RECOMP_DEF_PS_MLAS4(PS_VMLS_S4_1, 1, -)
+#endif
 static inline float B2F(uint32_t b) { float x; memcpy(&x, &b, 4); return x; }
 static inline uint32_t F2B(float x) { uint32_t b; memcpy(&b, &x, 4); return b; }
 /* VRSQRTE.F32: the ARMv7 ARM's FPRSqrtEstimate (bit-exact) */

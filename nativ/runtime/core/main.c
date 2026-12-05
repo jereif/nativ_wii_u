@@ -74,6 +74,19 @@ __attribute__((noinline)) uint8_t *recomp_stray(uint32_t a) {
 	if ((total & (total - 1)) == 0 && total >= 1024) fprintf(stderr, "wiiu: STRAY guest accesses: %u so far, %u places\n", total, stray_n);
 	return stray_sink + (a & 0xfffffu);
 }
+#ifdef RECOMP_WIIU_PS
+__attribute__((noinline, cold))
+void recomp_ps_fix_nan2(uint64_t *d) {
+	float *f = (float *)d;
+	if (f[0] != f[0]) f[0] = __builtin_nanf("");
+	if (f[1] != f[1]) f[1] = __builtin_nanf("");
+}
+__attribute__((noinline, cold))
+void recomp_ps_fix_nan4(uint64_t *d0, uint64_t *d1) {
+	recomp_ps_fix_nan2(d0);
+	recomp_ps_fix_nan2(d1);
+}
+#endif
 #endif
 uint32_t tls_template[3];   /* the module's TLS: template address, template size, block size (mkimage.py) */
 #if !defined(RECOMP_NO_TLS)
@@ -309,6 +322,19 @@ GuestFn guest_lookup(uint32_t a) {
 	for (int i = 0; !f && i < nmodules; i++) f = modules[i].lookup(a);
 	return f;
 }
+#ifdef __WIIU__
+_Static_assert(offsetof(Cpu, r) == 0, "Cpu.r offset");
+_Static_assert(offsetof(Cpu, n) == 64, "Cpu.n offset");
+_Static_assert(offsetof(Cpu, z) == 68, "Cpu.z offset");
+_Static_assert(offsetof(Cpu, c) == 72, "Cpu.c offset");
+_Static_assert(offsetof(Cpu, v) == 76, "Cpu.v offset");
+_Static_assert(offsetof(Cpu, vfp) == 88, "Cpu.vfp offset");
+_Static_assert(offsetof(Cpu, stop) == 348, "Cpu.stop offset");
+void ppc_indirect_dispatch(Cpu *c, uint32_t addr) {
+	GuestFn f = guest_lookup(addr & ~1u);
+	if (f) f(c); else recomp_call_external(c, addr);
+}
+#endif
 static const char *import_name_any(uint32_t a) {
 	const char *n = recomp_import_name(a);
 	for (int i = 0; !n && i < nmodules; i++) n = modules[i].import_name(a);

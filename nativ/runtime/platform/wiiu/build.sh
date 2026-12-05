@@ -24,16 +24,18 @@ if [ "${NATIV_BOUNDS:-0}" = 1 ]; then OBJN=${OBJN}_bounds; fi
 # NATIV_NO_SCALAR_FZ=1: direct VFP float ops without per-op noinline FZS calls (rt.h RECOMP_NO_SCALAR_FZ)
 NOFZF=""; if [ "${NATIV_NO_SCALAR_FZ:-0}" = 1 ]; then OBJN=${OBJN}_nofz; NOFZF="-DRECOMP_NO_SCALAR_FZ"; fi
 FASTFZF=""; if [ "${NATIV_FAST_FZF:-0}" = 1 ]; then OBJN=${OBJN}_fastfzf; FASTFZF="-DRECOMP_FAST_FZF"; fi
+PSF=""; if [ "${NATIV_WIIU_PS:-0}" = 1 ]; then OBJN=${OBJN}_ps; PSF="-DRECOMP_WIIU_PS"; fi
 # NATIV_FPROF=1: function-level sampling profiler on the main thread (rt.h RECOMP_FPROF, stubs.c fprof_start)
 FPROFF=""; if [ "${NATIV_FPROF:-0}" = 1 ]; then OBJN=${OBJN}_fprof; FPROFF="-DRECOMP_FPROF"; fi
 # NATIV_HOT_O3="game_part5 ...": compile only the listed hot parts with -O3 (keeps .text under the ~32 MB RPX limit)
 if [ -n "${NATIV_HOT_O3:-}" ]; then OBJN=${OBJN}_hoto3; fi
 OBJ="$RECOMP/$OBJN"; mkdir -p "$OBJ/rt" "$OBJ/game" "$OBJ/zlib"
 ARCH="-mcpu=750 -meabi -mhard-float"
+if [ "${NATIV_WIIU_PS:-0}" = 1 ]; then ARCH="$ARCH -Wa,-mgekko"; fi
 # (2026-12-04) the Espresso's stwcx. erratum: espresso_as.py puts a dcbst before every stwcx. the compiler emits (NATIV_ESPRESSO_FIX=0: not)
 if [ "${NATIV_ESPRESSO_FIX:-1}" = 1 ]; then ARCH="$ARCH -wrapper python,$(cygpath -m "$RT/platform/wiiu/espresso_as.py" 2>/dev/null || echo "$RT/platform/wiiu/espresso_as.py")"; fi
 BOUNDSF=""; if [ "${NATIV_BOUNDS:-0}" = 1 ]; then BOUNDSF="-DRECOMP_WIIU_BOUNDS"; fi
-COMMON="$ARCH -O2 -ffp-contract=off -fno-strict-aliasing -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ $BOUNDSF $NOFZF $FASTFZF $FPROFF -I$DKP_POSIX/wut/include"   # (-DRECOMP_FPROF: the game-code profiler, rt.h ENTER: on for a profile, off for play)
+COMMON="$ARCH -O2 -ffp-contract=off -fno-strict-aliasing -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ $BOUNDSF $NOFZF $FASTFZF $PSF $FPROFF -I$DKP_POSIX/wut/include"   # (-DRECOMP_FPROF: the game-code profiler, rt.h ENTER: on for a profile, off for play)
 INC=""; for d in core gfx audio media input net ui platform debug; do INC="$INC -I$RT/$d"; done
 RTFLAGS="$COMMON -w -I$SPVC -I$CAFE/include -include $RT/platform/wiiu/wiiu_compat.h $INC -I$ROOT/recompiler -I$ROOT -I$ROOT/toolchain/zlib-src -D_POSIX_THREAD_SAFE_FUNCTIONS"
 GAMEFLAGS="$COMMON -w -I$ROOT/recompiler -I$RECOMP $LTOF"
@@ -63,6 +65,7 @@ compile() {   # flags src obj
 	if [ ! -f "$OBJ/rt/gfx_gx2_gfd.o" ] || [ "$RT/platform/wiiu/gfx_gx2_gfd.cpp" -nt "$OBJ/rt/gfx_gx2_gfd.o" ]; then echo "$CXX $COMMON -std=c++17 -I$CAFE/include -c $RT/platform/wiiu/gfx_gx2_gfd.cpp -o $OBJ/rt/gfx_gx2_gfd.o"; fi   # (the shader cache's GFD writer: C++)
 	for s in gfx_dispatch gfx_soft usse usse_spirv; do compile "$RTFLAGS -O3" "$RT/gfx/$s.c" "$OBJ/rt/$s.o"; done   # (-O3: the secondary programs' interpreter and the vertex packer run on the graphics worker)   # (the software renderer, RECOMP_GFX=soft; its decoders and packer serve the GX2 backend too)
 	compile "$RTFLAGS" "$RT/platform/wiiu/present_wiiu.c" "$OBJ/rt/present_wiiu.o"
+	if [ ! -f "$OBJ/rt/ppc_trampoline.o" ] || [ "$RT/platform/wiiu/ppc_trampoline.S" -nt "$OBJ/rt/ppc_trampoline.o" ]; then echo "$CC $ARCH -c $RT/platform/wiiu/ppc_trampoline.S -o $OBJ/rt/ppc_trampoline.o"; fi
 	compile "$RTFLAGS $FASTF" "$RT/audio/ngs.c" "$OBJ/rt/ngs.o"
 	mkdir -p "$OBJ/at9"; for s in "$ROOT"/third_party/libatrac9/*.c; do compile "$COMMON -w $FASTF" "$s" "$OBJ/at9/$(basename "${s%.c}").o"; done
 	for s in adler32 crc32 inffast inflate inftrees zutil uncompr; do compile "$COMMON -w" "$ROOT/toolchain/zlib-src/$s.c" "$OBJ/zlib/$s.o"; done
@@ -70,6 +73,11 @@ compile() {   # flags src obj
 		bn=$(basename "${s%.c}"); gf="$GAMEFLAGS"
 		case " ${NATIV_HOT_O3:-} " in *" $bn "*) gf="$GAMEFLAGS -O3" ;; esac
 		compile "$gf" "$s" "$OBJ/game/$bn.o"
+	done
+	for s in "$RECOMP"/game*_ppc*.S "$RECOMP"/mod_*_ppc*.S; do
+		[ -f "$s" ] || continue
+		bn=$(basename "${s%.S}")
+		if [ ! -f "$OBJ/game/$bn.o" ] || [ "$s" -nt "$OBJ/game/$bn.o" ]; then echo "$CC $ARCH -c $s -o $OBJ/game/$bn.o"; fi
 	done
 } > "$OBJ/jobs.txt"
 n=$(wc -l < "$OBJ/jobs.txt"); echo "wiiu: $n files to compile"
