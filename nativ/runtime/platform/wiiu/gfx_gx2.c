@@ -1013,9 +1013,10 @@ static void sampler_for(const GfxTexture *t, GX2Sampler *s) {
 static int dbg_invbatch = 1;   /* (L+R+ZL) the arena's GPU caches invalidated once for every command run, not before every draw: each
                                 * GX2Invalidate is a surface sync that drains the GPU's pipeline (NATIV_GX2_INV_BATCH=0: per draw) */
 static uint64_t inv_pos, inv_snap;   /* (main thread) arena position the GPU's caches are invalidated up to; the newest pushed command's */
+static int gx2_cpu_inv(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_GX2_CPU_INV"); v = e && *e ? atoi(e) != 0 : -2; } return v >= 0 ? v : (win_le == 0); }
 static void inv_upto(uint64_t to) {   /* the arena from inv_pos to `to` (all of it flushed by the game thread before its commands were pushed) */
 	if (to <= inv_pos) return;
-	const GX2InvalidateMode m = (GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER | GX2_INVALIDATE_MODE_UNIFORM_BLOCK | GX2_INVALIDATE_MODE_TEXTURE);
+	const GX2InvalidateMode m = (GX2InvalidateMode)((gx2_cpu_inv() ? GX2_INVALIDATE_MODE_CPU : 0) | GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER | GX2_INVALIDATE_MODE_UNIFORM_BLOCK | GX2_INVALIDATE_MODE_TEXTURE);
 	if (to - inv_pos >= ARENA_SIZE) GX2Invalidate(m, arena, ARENA_SIZE);
 	else {
 		const uint32_t a = (uint32_t)(inv_pos % ARENA_SIZE), b = (uint32_t)(to % ARENA_SIZE);
@@ -2010,6 +2011,8 @@ static Target *cur_t; static Depth *cur_d;
  * sent again for every one of the gameplay's ~900 draws a frame were much of the main thread's ~30 ms (2026-11-30). Forgotten whenever
  * the context is set again (bind_scene). NATIV_GX2_STATECACHE=0: every draw sets everything, as before */
 static const void *cur_fsh, *cur_vsh, *cur_psh; static uint32_t st_dsk[8], st_vp[8]; static int st_ok;
+static const void *cur_vbuf; static uint32_t cur_vbytes, cur_stride;
+static const void *cur_ftex[24], *cur_ftex_img[24]; static GX2Sampler cur_fsamp[24]; static uint32_t cur_fsamp_ok;
 static int statecache_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_GX2_STATECACHE"); v = !(e && !strcmp(e, "0")); } return v; }
 static void bind_scene(void) {   /* the context and the current scene's buffers (again after a copy that changed state) */
 	st_ok = 0;
@@ -2068,12 +2071,14 @@ static void exec_draw(DrawRec *r) {
 	}   /* (CPU: Cemu's buffer cache only hears of new bytes through it -- LatteBufferCache_notifyDCFlush) */
 	if (dbg_sync == 3) GX2Invalidate(GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER | GX2_INVALIDATE_MODE_TEXTURE | GX2_INVALIDATE_MODE_UNIFORM_BLOCK | GX2_INVALIDATE_MODE_SHADER, NULL, 0xFFFFFFFFu);
 	const int sc = statecache_on() && st_ok;
+	if (!sc) { cur_vbuf = 0; cur_fsamp_ok = 0; memset(cur_ftex, 0, sizeof cur_ftex); }
 	if (!sc || cur_fsh != &vs->fs) GX2SetFetchShader(&vs->fs);
 	if (!sc || cur_vsh != vs->vs) GX2SetVertexShader(vs->vs);
 	if (!sc || cur_psh != fs->ps) GX2SetPixelShader(fs->ps);
 	cur_fsh = &vs->fs; cur_vsh = vs->vs; cur_psh = fs->ps;
-	if (r->vnew) GX2Invalidate(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER, r->vbuf, r->vbytes);   /* (a vertex cache buffer, new) */
-	if (r->inew) GX2Invalidate(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER, r->ibuf, (r->nidx * 4 + 63) & ~63u);   /* (an index cache buffer, new) */
+	const GX2InvalidateMode abm = (GX2InvalidateMode)((gx2_cpu_inv() ? GX2_INVALIDATE_MODE_CPU : 0) | GX2_INVALIDATE_MODE_ATTRIBUTE_BUFFER);
+	if (r->vnew) GX2Invalidate(abm, r->vbuf, r->vbytes);   /* (a vertex cache buffer, new) */
+	if (r->inew) GX2Invalidate(abm, r->ibuf, (r->nidx * 4 + 63) & ~63u);   /* (an index cache buffer, new) */
 	if (r->nvst) {   /* the streams' textures: the GPU's texture cache told of the bytes (flushed from the CPU's by the worker) */
 		static GX2Sampler ps; static int ps_up; if (!ps_up) { GX2InitSampler(&ps, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_POINT); ps_up = 1; }
 		for (int k = 0; k < r->nvst; k++) {
@@ -2082,7 +2087,11 @@ static void exec_draw(DrawRec *r) {
 			if (vs->vst_loc[k] < 0) continue;
 			GX2SetVertexTexture(&r->vst[k], (uint32_t)vs->vst_loc[k]); GX2SetVertexSampler(&ps, (uint32_t)vs->vst_loc[k]);
 		}
-	} else GX2SetAttribBuffer(0, r->vbytes, r->stride, r->vbuf);
+		cur_vbuf = 0;
+	} else if (!sc || cur_vbuf != r->vbuf || cur_vbytes != r->vbytes || cur_stride != r->stride) {
+		GX2SetAttribBuffer(0, r->vbytes, r->stride, r->vbuf);
+		cur_vbuf = r->vbuf; cur_vbytes = r->vbytes; cur_stride = r->stride;
+	}
 	const uint32_t ub = (uint32_t)sizeof(UsseDrawUniforms);
 	GX2SetVertexUniformBlock((uint32_t)vs->sa_loc, vs->sa_size ? vs->sa_size : ub, r->vub);
 	if (vs->win_loc >= 0 && r->wub && vs->win_ubo) GX2SetVertexUniformBlock((uint32_t)vs->win_loc, r->wtex.surface.imageSize, r->wub);   /* (the arena's: invalidated above) */
@@ -2095,7 +2104,15 @@ static void exec_draw(DrawRec *r) {
 	for (int i = 0; i < fs->nsmp + (fs->fetch ? 1 : 0) && i < 24; i++) {
 		if (fs->smp_loc[i] < 0 || !r->ftex[i]) continue;
 		tex_invalidate(r->ftex[i], r->ftex_e[i]);
-		GX2SetPixelTexture(r->ftex[i], (uint32_t)fs->smp_loc[i]); GX2SetPixelSampler(&r->fsamp[i], (uint32_t)fs->smp_loc[i]);
+		const uint32_t loc = (uint32_t)fs->smp_loc[i];
+		if (!sc || loc >= 24 || cur_ftex[loc] != r->ftex[i] || cur_ftex_img[loc] != r->ftex[i]->surface.image) {
+			GX2SetPixelTexture(r->ftex[i], loc);
+			if (loc < 24) { cur_ftex[loc] = r->ftex[i]; cur_ftex_img[loc] = r->ftex[i]->surface.image; }
+		}
+		if (!sc || loc >= 24 || !(cur_fsamp_ok & (1u << loc)) || memcmp(&cur_fsamp[loc], &r->fsamp[i], sizeof(GX2Sampler))) {
+			GX2SetPixelSampler(&r->fsamp[i], loc);
+			if (loc < 24) { cur_fsamp[loc] = r->fsamp[i]; cur_fsamp_ok |= 1u << loc; }
+		}
 	}
 	for (int i = 0; i < vs->nsmp && i < 16; i++) {
 		if (vs->smp_loc[i] < 0 || !r->vtex[i]) continue;
