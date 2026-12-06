@@ -138,17 +138,62 @@ python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 push
 ```
 
-## Build & Recommended Setup
+## How to Use This Repository
 
-### Recommended build (MSYS2 / devkitPPC)
+### Prerequisites
+- **Toolchain:** [devkitPro](https://devkitpro.org/) with `devkitPPC` and `wut` (`DEVKITPRO=/c/devkitPro/opt/devkitpro`), plus **MSYS2** (`bash`, `xargs`, `make`) on Windows.
+- **Python 3:** with `capstone` installed (`pip install capstone`, or use `nativ/.venv`).
+- **Wii U Console:** modded with **Aroma** (and **FTPiiU** plugin for wireless updates).
+- **PS Vita Files (not included):** decrypted game dump (`eboot.bin` / `sce_module/*.suprx` + game assets) and PS Vita 3.74 firmware modules (`libc`, `libgxm_es4`, `libgpu_es4`, `libfios2`) placed under `nativ/dump/`.
+- **Third-party shader libs (first time only):** build PowerPC `libspirv-cross.a` once using:
+  ```sh
+  ./nativ-wiiu/tools/build_spirv_cross.sh
+  ```
+
+### Step 1: Import, Analyze, and Recompile a Vita Game
+Place or import your decrypted title into `nativ/dump/decrypted/<TITLE_ID>/`, then run:
+```sh
+# 1. Convert FAGDec SELFs to ELFs (if not already .elf)
+python nativ/decrypt/fself2elf.py <input_self_dir> nativ/dump/decrypted/<TITLE_ID>/elf
+
+# 2. Analyze + recompile + generate .img memory images for Wii U
+NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py import <TITLE_ID>
+NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py analyze <TITLE_ID>
+NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py recompile <TITLE_ID>
+```
+*(Or inspect/edit per-game settings in `nativ-wiiu/profiles/<TITLE_ID>.env` or the `[wiiu]` section of `pack.toml`.)*
+
+### Step 2: Build the Wii U `.rpx` (and `nativ_shaders.rpl`)
+Using the per-game profile helper:
+```sh
+export DEVKITPRO=/c/devkitPro/opt/devkitpro
+./nativ-wiiu/tools/build_game.sh PCSF00438   # or PCSE00120
+```
+Or using the pack-driven Python tool (`wiiu_game.py`):
+```sh
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 show
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
+```
+Or invoking `build.sh` directly:
 ```sh
 export DEVKITPRO=/c/devkitPro/opt/devkitpro
 export NATIV_HOT_O3="game_part5 game_part6 mod_libgxm_es4_part0 mod_libgxm_es4_part1"
 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 \
-  runtime/platform/wiiu/build.sh <dir_recomp_wiiu_abi> <out.rpx>
+  nativ/runtime/platform/wiiu/build.sh nativ/dump/decrypted/<TITLE_ID>/recomp_wiiu_abi nativ-wiiu/build/out.rpx
 ```
 
-### `override.txt` on the Wii U SD card (`sd:/nativ/override.txt`)
+### Step 3: SD Card Layout & Deploy to Wii U
+Copy the game assets and `.img` files to the Wii U SD card (`make_sd.ps1` automates the initial copy for `PCSF00438`):
+```text
+sd:/wiiu/apps/<app>_nativ/<app>.rpx          # e.g. gow_nativ/gow.rpx or p4g_nativ/p4g.rpx
+sd:/wiiu/libs/nativ_shaders.rpl              # required when built with shader RPL split
+sd:/nativ/override.txt                       # console-wide settings (UDP log IP, etc.)
+sd:/nativ/<TITLE_ID>/launch.txt              # entry point, .img modules, RECOMP_FS/APP0
+sd:/nativ/<TITLE_ID>/recomp_wiiu/*.img       # game.img, libc.img, libgxm_es4.img, etc.
+sd:/nativ/<TITLE_ID>/app0/                   # decrypted game data
+```
+
+Recommended `sd:/nativ/override.txt`:
 ```ini
 NATIV_LOG_UDP=192.168.100.7
 NATIV_GX2_VFETCH=0
@@ -162,10 +207,19 @@ RECOMP_CLOCK_IDLE=1
 NATIV_GX2_WIN_KB=1
 ```
 
-### FTP upload to console (Aroma FTPiiU)
+After the initial SD copy, push updated `.rpx` builds wirelessly over FTP (Aroma FTPiiU):
 ```powershell
-powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rpx <out.rpx> -Host_ 192.168.100.10
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 push --host 192.168.100.10
+# Or directly with wiiu_ftp.ps1:
+powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rpx nativ-wiiu\build\gow_lto.rpx -Host_ 192.168.100.10
 ```
+
+### Step 4: Live UDP Logging (Optional)
+Run the listener on your PC (matching `NATIV_LOG_UDP` in `override.txt`) before launching the app on the Wii U:
+```sh
+python nativ-wiiu/tools/udp_log.py
+```
+Logs are saved automatically to `nativ-wiiu/build/log_udp_<MMDD_HHMMSS>.txt`.
 
 ---
 

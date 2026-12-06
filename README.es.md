@@ -138,17 +138,62 @@ python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 push
 ```
 
-## Compilación y Configuración Recomendada
+## Cómo Usar este Repositorio
 
-### Build recomendado (MSYS2 / devkitPPC)
+### Requisitos Previos
+- **Toolchain:** [devkitPro](https://devkitpro.org/) con `devkitPPC` y `wut` (`DEVKITPRO=/c/devkitPro/opt/devkitpro`), más **MSYS2** (`bash`, `xargs`, `make`) en Windows.
+- **Python 3:** con `capstone` instalado (`pip install capstone`, o usando `nativ/.venv`).
+- **Consola Wii U:** modificada con **Aroma** (y el plugin **FTPiiU** para subir builds por red).
+- **Archivos de PS Vita (no incluidos):** dump desencriptado del juego (`eboot.bin` / `sce_module/*.suprx` + datos) y módulos de firmware 3.74 (`libc`, `libgxm_es4`, `libgpu_es4`, `libfios2`) en `nativ/dump/`.
+- **Librerías de shaders (solo la primera vez):** compilar `libspirv-cross.a` para PowerPC ejecutando:
+  ```sh
+  ./nativ-wiiu/tools/build_spirv_cross.sh
+  ```
+
+### Paso 1: Importar, Analizar y Recompilar un Juego de Vita
+Colocá o importá el título desencriptado en `nativ/dump/decrypted/<TITLE_ID>/` y ejecutá:
+```sh
+# 1. Convertir SELFs (FAGDec) a ELFs (si aún no son .elf)
+python nativ/decrypt/fself2elf.py <carpeta_self> nativ/dump/decrypted/<TITLE_ID>/elf
+
+# 2. Analizar + recompilar + generar imágenes .img para Wii U
+NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py import <TITLE_ID>
+NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py analyze <TITLE_ID>
+NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py recompile <TITLE_ID>
+```
+*(También podés revisar o ajustar los perfiles por juego en `nativ-wiiu/profiles/<TITLE_ID>.env` o la sección `[wiiu]` de `pack.toml`.)*
+
+### Paso 2: Compilar el `.rpx` de Wii U (y `nativ_shaders.rpl`)
+Usando el script con perfil por juego:
+```sh
+export DEVKITPRO=/c/devkitPro/opt/devkitpro
+./nativ-wiiu/tools/build_game.sh PCSF00438   # o PCSE00120
+```
+O usando la herramienta Python basada en packs (`wiiu_game.py`):
+```sh
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 show
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
+```
+O llamando a `build.sh` directamente:
 ```sh
 export DEVKITPRO=/c/devkitPro/opt/devkitpro
 export NATIV_HOT_O3="game_part5 game_part6 mod_libgxm_es4_part0 mod_libgxm_es4_part1"
 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 \
-  runtime/platform/wiiu/build.sh <dir_recomp_wiiu_abi> <out.rpx>
+  nativ/runtime/platform/wiiu/build.sh nativ/dump/decrypted/<TITLE_ID>/recomp_wiiu_abi nativ-wiiu/build/out.rpx
 ```
 
-### `override.txt` en la SD de la Wii U (`sd:/nativ/override.txt`)
+### Paso 3: Estructura en la SD y Subida a la Wii U
+Copiá los datos del juego y las imágenes `.img` a la tarjeta SD de la Wii U (`make_sd.ps1` automatiza la copia inicial para `PCSF00438`):
+```text
+sd:/wiiu/apps/<app>_nativ/<app>.rpx          # ej. gow_nativ/gow.rpx o p4g_nativ/p4g.rpx
+sd:/wiiu/libs/nativ_shaders.rpl              # necesario si se compila con shader RPL separado
+sd:/nativ/override.txt                       # ajustes globales de consola (IP de log UDP, etc.)
+sd:/nativ/<TITLE_ID>/launch.txt              # punto de entrada, módulos .img, RECOMP_FS/APP0
+sd:/nativ/<TITLE_ID>/recomp_wiiu/*.img       # game.img, libc.img, libgxm_es4.img, etc.
+sd:/nativ/<TITLE_ID>/app0/                   # datos desencriptados del juego
+```
+
+`sd:/nativ/override.txt` recomendado:
 ```ini
 NATIV_LOG_UDP=192.168.100.7
 NATIV_GX2_VFETCH=0
@@ -162,10 +207,19 @@ RECOMP_CLOCK_IDLE=1
 NATIV_GX2_WIN_KB=1
 ```
 
-### Subida por FTP a la consola (Aroma FTPiiU)
+Después de la copia inicial a la SD, podés subir los `.rpx` actualizados por Wi-Fi/red vía FTP (Aroma FTPiiU):
 ```powershell
-powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rpx <out.rpx> -Host_ 192.168.100.10
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 push --host 192.168.100.10
+# O directamente con wiiu_ftp.ps1:
+powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rpx nativ-wiiu\build\gow_lto.rpx -Host_ 192.168.100.10
 ```
+
+### Paso 4: Logs en Vivo por UDP (Opcional)
+Ejecutá el receptor en tu PC (con la misma IP configurada en `NATIV_LOG_UDP` dentro de `override.txt`) antes de abrir el juego en la Wii U:
+```sh
+python nativ-wiiu/tools/udp_log.py
+```
+Los logs se guardan automáticamente en `nativ-wiiu/build/log_udp_<MMDD_HHMMSS>.txt`.
 
 ---
 
