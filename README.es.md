@@ -8,7 +8,7 @@
 > [!NOTE]
 > Este proyecto, su port a Wii U, optimizaciones y documentación fueron desarrollados con **asistencia de IA (Antigravity / Gemini)** junto con pruebas y depuración en hardware real.
 
-Port y optimización de **Project Nativ** (recompilador estático de PS Vita ARMv7 → C + runtime HLE/GX2) ejecutándose de forma nativa en **Nintendo Wii U** (hardware real con Aroma).
+Port y optimización de [Project Nativ](https://github.com/TheLostPantheon/nativ) (recompilador estático de PS Vita ARMv7 → C + runtime HLE/GX2) ejecutándose de forma nativa en **Nintendo Wii U** (hardware real con Aroma).
 
 Todas las optimizaciones fueron medidas y verificadas en consola real usando **God of War II (`PCSF00438`)** como caso de prueba de estrés (uno de los juegos más pesados y peor optimizados del catálogo de PS Vita, con hasta 850–950 *draw calls* y 140k+ triángulos por frame).
 
