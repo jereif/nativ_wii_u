@@ -1,144 +1,146 @@
 # Project Nativ — Wii U Port & Optimizations
 
+**English** | [Español](README.es.md)
+
 > [!WARNING]
-> **Repositorio experimental:** tanto **God of War II (`PCSF00438`)** como **Persona 4 Golden (`PCSE00120`)** son actualmente **inestables** (pueden presentar cuelgues, pausas largas al compilar shaders, fallos gráficos/de texto o funciones sin implementar como cinemáticas MP4). Úsalo únicamente con fines de prueba y desarrollo.
+> **Experimental repository:** both **God of War II (`PCSF00438`)** and **Persona 4 Golden (`PCSE00120`)** are currently **unstable** (expect potential crashes, long stalls during first-time shader compilation, graphical/text glitches, or unimplemented features such as MP4 cutscenes). Use for testing and development purposes only.
 
 > [!NOTE]
-> Este proyecto, su port a Wii U, optimizaciones y documentación fueron desarrollados con **asistencia de IA (Antigravity / Gemini)** junto con pruebas y depuración en hardware real.
+> This project, its Wii U port, optimizations, and documentation were developed with **AI assistance (Antigravity / Gemini)** alongside real-hardware testing and debugging.
 
-Port y optimización de **Project Nativ** (recompilador estático de PS Vita ARMv7 → C + runtime HLE/GX2) ejecutándose de forma nativa en **Nintendo Wii U** (hardware real con Aroma).
+Port and optimization of **Project Nativ** (PS Vita ARMv7 → C static recompiler + HLE/GX2 runtime) running natively on **Nintendo Wii U** (real hardware with Aroma).
 
-Todas las optimizaciones fueron medidas y verificadas en consola real usando **God of War II (`PCSF00438`)** como caso de prueba de estrés (uno de los juegos más pesados y peor optimizados del catálogo de PS Vita, con hasta 850–950 *draw calls* y 140k+ triángulos por frame).
+All optimizations were benchmarked and verified on real console hardware using **God of War II (`PCSF00438`)** as a stress-test target (one of the heaviest and least optimized games in the PS Vita library, emitting up to 850–950 draw calls and 140k+ triangles per frame).
 
 ---
 
-## Resultados en Hardware Real (Wii U)
+## Real Hardware Results (Wii U)
 
-| Escena (*God of War II*) | Inicio | Estado actual | Mejora |
+| Scene (*God of War II*) | Baseline | Current | Improvement |
 |---|---:|---:|---|
-| **Juego normal** (~210–455 draws, 60k–86k tris) | ~18–22 fps | **29.1 – 29.9 fps** (33.4–34.4 ms) | **30 fps estables** |
-| **Combate pesado** (~500–766 draws, 95k–121k tris) | ~12–14 fps | **22.0 – 24.1 fps** (41.6–45.4 ms) | **+8 a +10 fps** |
-| **Pico extremo** (~825–900 draws, 140k–150k tris) | 10.2 fps (98 ms) | **15.0 – 19.5 fps** (51.3–66.8 ms) | **-31 a -47 ms/frame** |
-| **Hilo `graphics` (Core 2, ~850 draws)** | 81.7 ms | **28.7 – 31.6 ms** | **~2.6× más rápido** |
-| **`main thread: running commands` (Core 1, ~850 cmds)** | ~13–15 ms | **5.4 – 6.7 ms** | **~2× más rápido** |
-| **Audio (AX 48 kHz)** | ~700 *ring resets* / 2 min | **0 *ring resets*** (5,100+ frames) | **Fluido, sin cortes** |
-| **Estabilidad** | Cuelgues FS / audio | **0 crashes, 0 STRAY/GUARD** | Física y animaciones intactas |
+| **Normal gameplay** (~210–455 draws, 60k–86k tris) | ~18–22 fps | **29.1 – 29.9 fps** (33.4–34.4 ms) | **Stable 30 fps** |
+| **Heavy combat** (~500–766 draws, 95k–121k tris) | ~12–14 fps | **22.0 – 24.1 fps** (41.6–45.4 ms) | **+8 to +10 fps** |
+| **Extreme peak** (~825–900 draws, 140k–150k tris) | 10.2 fps (98 ms) | **15.0 – 19.5 fps** (51.3–66.8 ms) | **-31 to -47 ms/frame** |
+| **`graphics` thread (Core 2, ~850 draws)** | 81.7 ms | **28.7 – 31.6 ms** | **~2.6× faster** |
+| **`main thread: running commands` (Core 1, ~850 cmds)** | ~13–15 ms | **5.4 – 6.7 ms** | **~2× faster** |
+| **Audio (AX 48 kHz)** | ~700 ring resets / 2 min | **0 ring resets** (5,100+ frames) | **Smooth, no stutter** |
+| **Stability** | FS / audio hangs | **0 crashes, 0 STRAY/GUARD** | Physics & animations intact |
 
 ---
 
-## Optimizaciones Implementadas
+## Implemented Optimizations
 
-### 1. Recompilador ARM→C y Compilación (`nativ/recompiler/recomp.py`, `rt.h`, `build.sh`)
-- **Full LTO + `-O3` selectivo:** `NATIV_LTO=1` permite inlining entre archivos `game_part*.c` y elimina tráfico de `Cpu` entre funciones; `NATIV_HOT_O3` compila a `-O3` únicamente las partes más calientes (`game_part5`, `game_part6`, `mod_libgxm_es4_part0/1`) sin exceder el límite de `.text` del RPX (~32 MB).
-- **Flotantes y NEON (`NATIV_NO_SCALAR_FZ=1`, `NATIV_FAST_FZF=1`):**
-  - Operaciones escalares VFP directas sin llamadas `noinline FZS`.
-  - `FZFIN(x)` omite chequeos redundantes de denormales/NaN en operandos e intermedios NEON (conservando el NaN por defecto `0x7fc00000` en el resultado).
-  - Escritura directa en `c->vfp.f[]` (`lanes_f`) evitando rebotes FPR→stack→GPR→stack (`F2B`) en PowerPC 750.
-- **Convención de llamadas y despacho (`--abi-calls --abi-indirect`):**
-  - `RSOC`/`RSIC` aplicado también a `recomp_call_external` (evita guardar/recargar `r4–r11` y `d8–d15` en imports).
-  - Recorte de recargas innecesarias (`r12`/`r14`) en `RSIC`.
-  - `__builtin_expect(c->stop, 0)` para mantener denso el camino caliente.
-- **Inline directo de imports críticos:** `memcpy`, `memmove`, `memset`, `sceClibMemset`, `sceKernelGetProcessTimeWide` y `sceKernelGetProcessTimeLow` se emiten directamente sin pasar por `RSO`/`RSI` ni `recomp_call_external` (eliminando >2,500 llamadas externas por frame).
+### 1. ARM→C Recompiler & Build (`nativ/recompiler/recomp.py`, `rt.h`, `build.sh`)
+- **Full LTO + selective `-O3`:** `NATIV_LTO=1` enables cross-file inlining across `game_part*.c` and eliminates `Cpu` state traffic across calls; `NATIV_HOT_O3` compiles only the hottest parts (`game_part5`, `game_part6`, `mod_libgxm_es4_part0/1`) at `-O3` without exceeding the ~32 MB RPX `.text` limit.
+- **Floats & NEON (`NATIV_NO_SCALAR_FZ=1`, `NATIV_FAST_FZF=1`):**
+  - Direct scalar VFP float ops without `noinline FZS` calls.
+  - `FZFIN(x)` skips redundant denormal/NaN checks on NEON operands and intermediates (keeping default NaN `0x7fc00000` on outputs).
+  - Direct writes to `c->vfp.f[]` (`lanes_f`) avoiding PowerPC 750 FPR→stack→GPR→stack (`F2B`) store-to-load stalls.
+- **Calling convention & dispatch (`--abi-calls --abi-indirect`):**
+  - `RSOC`/`RSIC` applied to `recomp_call_external` as well (avoids saving/reloading `r4–r11` and `d8–d15` around imports).
+  - Trimmed redundant `r12`/`r14` reloads in `RSIC`.
+  - `__builtin_expect(c->stop, 0)` to keep the hot path dense.
+- **Direct inlining of hot imports:** `memcpy`, `memmove`, `memset`, `sceClibMemset`, `sceKernelGetProcessTimeWide`, and `sceKernelGetProcessTimeLow` are emitted inline without `RSO`/`RSI` or `recomp_call_external` (eliminating >2,500 external calls per frame).
 
-### 2. Runtime Core 0 y HLE (`platform_wiiu.c`, `display.c`, `main.c`, `kernel.c`, `libc.c`)
-- `plat_now_us()` en aritmética de punto fijo (elimina `__udivdi3`, llamado ~21k veces/frame).
-- `vclock_idle()` lock-free y sin divisiones.
-- `hle_lookup_fast()` con sondeo hash O(1) y `GuestFn` cacheado.
-- Funciones puras de `libm` (`sinf`, `cosf`, `tanf`, `atan2f`, `powf`, `expf`, `fmodf`, `sqrtf`, etc.) en `host_preferred()` con implementaciones seguras para Wii U.
-- Cache TLS de 8 entradas en `by_work()` (`kernel.c`).
+### 2. Core 0 Runtime & HLE (`platform_wiiu.c`, `display.c`, `main.c`, `kernel.c`, `libc.c`)
+- Division-free fixed-point `plat_now_us()` (eliminated `__udivdi3`, called ~21k times/frame).
+- Lock-free, division-free `vclock_idle()`.
+- O(1) hash probe `hle_lookup_fast()` with cached `GuestFn`.
+- Pure `libm` functions (`sinf`, `cosf`, `tanf`, `atan2f`, `powf`, `expf`, `fmodf`, `sqrtf`, etc.) routed to `host_preferred()` with Wii U-safe implementations.
+- 8-entry TLS cache in `by_work()` (`kernel.c`).
 
-### 3. Prioridades CafeOS y Reparto de Cores (`stubs.c`, `kernel.c`)
-En CafeOS un número menor indica mayor prioridad y `NATIV_QUANTUM=0` evita cuelgues del kernel en sesiones largas:
-- **`watch_thread`:** prioridad `8` (monitoreo de bloqueos).
-- **`audio_out_thread` / `SceGxmDisplayQueue`:** prioridad `11` en **Core 1** (interrumpe al instante a cualquier otro hilo cuando toca mezclar audio).
-- **`t5[main]` (lógica del juego):** prioridad `12` exclusivo en **Core 0**.
-- **`t13[Render]`:** prioridad `16` en **Core 0+1+2** (corre en Core 1/2 mientras `main` trabaja, y salta a Core 0 solo cuando `main` se bloquea esperando, sin robarle ciclos).
-- **`Particle`, `SndStream`, `SceFios*`:** prioridad `18` en **Core 1+2**.
+### 3. CafeOS Thread Priorities & Core Affinity (`stubs.c`, `kernel.c`)
+In CafeOS, lower numbers mean higher priority, and `NATIV_QUANTUM=0` avoids kernel hangs in long sessions:
+- **`watch_thread`:** priority `8` (stall/deadlock watchdog).
+- **`audio_out_thread` / `SceGxmDisplayQueue`:** priority `11` on **Core 1** (preempts any other Core 1 thread immediately when mixing audio).
+- **`t5[main]` (game logic):** priority `12` exclusive on **Core 0**.
+- **`t13[Render]`:** priority `16` on **Core 0+1+2** (runs on Core 1/2 while `main` works, and spills onto Core 0 only while `main` is blocked waiting).
+- **`Particle`, `SndStream`, `SceFios*`:** priority `18` on **Core 1+2**.
 
-### 4. Audio en Tiempo Real (`display.c`, `audio_wiiu.c`)
-- **`NATIV_AUDIO_REALTIME=1` (por defecto en Wii U):** bajo `RECOMP_CLOCK=fixed`, `h_audio_output` y `h_audio_rest` dejan de frenar el audio al reloj fijo de video (`audio_wait_guest`), permitiendo que el hardware AX haga pacing exacto a **48,000 Hz reales** sin importar si el video baja a 15–22 fps.
-- Cushion configurable (`NATIV_AUDIO_CUSHION_MS`, por defecto `80 ms`) y limpieza únicamente del hueco en caso de reset en vez de silenciar el ring entero.
+### 4. Real-Time Audio (`display.c`, `audio_wiiu.c`)
+- **`NATIV_AUDIO_REALTIME=1` (default on Wii U):** under `RECOMP_CLOCK=fixed`, `h_audio_output` and `h_audio_rest` no longer throttle audio to the fixed video frame clock (`audio_wait_guest`), letting AX hardware pace at **real 48,000 Hz** even when video drops to 15–22 fps.
+- Configurable cushion (`NATIV_AUDIO_CUSHION_MS`, default `80 ms`) and gap-only zeroing on ring reset instead of muting the entire ring.
 
-### 5. Gráficos GX2 — Core 2 y Core 1 (`gfx_gx2.c`, `gfx_soft.c`, `usse.c`)
+### 5. GX2 Graphics — Core 2 & Core 1 (`gfx_gx2.c`, `gfx_soft.c`, `usse.c`)
 - **Core 2 (`graphics`):**
-  - `get_shader()` revisa solo `read_idx[]` (`s->nread`) en lugar de dos bucles de 256 entradas por draw (`shaders`: 8.2 ms → 0.3–0.6 ms).
-  - `gfx_vertex_pack_range(..., zeroed)` lineal sin `memset` redundante sobre memoria ya limpiada con `dcbz`.
-  - Pre-decodificación de `cont_mask`, `lit_c`, `ub_c`, `dep_c` en `UsseProgram` (`usse.c`).
-  - Flush unificado con `DCFlushRangeNoSync` (aprovechando la barrera `sync` de `push()`).
-  - `NATIV_GX2_WIN_KB=1` reduce el volumen de copias de ventanas LDST manteniendo intactas las animaciones.
+  - `get_shader()` checks only `read_idx[]` (`s->nread`) instead of two 256-entry loops per draw (`shaders`: 8.2 ms → 0.3–0.6 ms).
+  - Linear `gfx_vertex_pack_range(..., zeroed)` skipping redundant `memset` on `dcbz`-zeroed arena memory.
+  - Pre-decoded `cont_mask`, `lit_c`, `ub_c`, `dep_c` in `UsseProgram` (`usse.c`).
+  - Unified `DCFlushRangeNoSync` (relying on the `sync` barrier in `push()`).
+  - `NATIV_GX2_WIN_KB=1` reduces LDST window copy volume while keeping character animations intact.
 - **Core 1 (`main thread` GX2):**
-  - Lectura **lock-free** en el consumidor de la cola de comandos (`gx2_backend_step`), eliminando ~900 lock/unlock de mutex por frame.
-  - Omisión de `GX2_INVALIDATE_MODE_CPU` redundante en `inv_upto()` y `vnew`/`inew` en consola real (`win_le != 0`, ya que Core 2 ya hizo `DCFlushRange`).
-  - Cache de estado para `GX2SetAttribBuffer`, `GX2SetPixelTexture` y `GX2SetPixelSampler` por slot.
+  - **Lock-free** consumer fast path in `gx2_backend_step`, eliminating ~900 mutex lock/unlock pairs per frame.
+  - Skips redundant `GX2_INVALIDATE_MODE_CPU` in `inv_upto()` and `vnew`/`inew` on real hardware (`win_le != 0`, since Core 2 already ran `DCFlushRange`).
+  - Per-slot state caching for `GX2SetAttribBuffer`, `GX2SetPixelTexture`, and `GX2SetPixelSampler`.
 
 ---
 
-## Experimentos Evaluados (Opcionales / Desactivados por Defecto)
+## Evaluated Experiments (Optional / Off by Default)
 
-Para documentar lo probado en hardware real y evitar repetir trabajo:
-- **Backend PowerPC ASM 1-a-1 (`--ppc-asm`, `ppc_emit.py`, `ppc_trampoline.S`):** tradujo 8,168 funciones (~408k instrucciones) y corrió 3,600+ frames sin crashes, pero rindió **12.6 fps** frente a **16.6–19.5 fps** de GCC `-O2 -flto`. En un CPU *in-order* como el PPC 750, sin un planificador de instrucciones, asignador de FPRs e inlining entre funciones, GCC + LTO supera ampliamente al ASM 1-a-1.
-- **Espresso Paired-Singles en C (`NATIV_WIIU_PS=1`):** funcionó sin errores en hardware real, pero empató / perdió ~1 ms porque tomar `&V.d[k]` fuerza `VfpRegs` a stack y rompe el registro-a-registro en FPRs que GCC logra en C puro.
-- **`NATIV_GX2_VFETCH=1`:** produce glitches visuales en hardware real (requiere depuración a nivel shader); mantener `NATIV_GX2_VFETCH=0`.
-
----
-
-## Límites Reales de la Wii U (Espresso + Latte)
-
-La Wii U cuenta con un **IBM PowerPC 750CL tri-core (Espresso) a 1.24 GHz**, arquitectura **in-order**, sin SIMD de 128 bits (solo Paired-Singles de 64 bits) y con latencias estrictas de cache/pipeline.
-
-1. **Por qué *God of War II* toca techo en ~15–24 fps en combate pesado:**
-   - El port de PS Vita de *God of War Collection* ya corría a ~20–30 fps en la propia PS Vita porque emite **700–950 draw calls**, **120k–150k triángulos** y hasta **20,000 vértices dinámicos** por frame.
-   - En los picos de ~850–950 draws, **los 3 cores de Espresso y la GPU Latte llegan equilibrados cerca de su límite simultáneo** (~35–45 ms en Core 0, Core 1 y Core 2, más ~11–18 ms de espera de GPU/present).
-   - La única mejora pendiente de alto impacto para picos extremos sería depurar `NATIV_GX2_VFETCH=1` para mover el *vertex packing* (7–13 ms en Core 2) a la GPU.
-2. **Qué esperar en otros juegos de PS Vita:**
-   - Todas las optimizaciones del recompilador, runtime, audio y GX2 **se heredan automáticamente para cualquier otro título**.
-   - Los juegos nativos o mejor optimizados de PS Vita suelen emitir **150–400 draw calls/frame**. En ese rango, esta base ya sostiene **29–30 fps constantes** con margen en los 3 cores y audio limpio.
+Documented from real-hardware testing to avoid repeating dead ends:
+- **1-to-1 PowerPC ASM backend (`--ppc-asm`, `ppc_emit.py`, `ppc_trampoline.S`):** emitted 8,168 functions (~408k insns) and ran 3,600+ frames with 0 crashes, but scored **12.6 fps** vs **16.6–19.5 fps** on GCC `-O2 -flto`. On an in-order CPU like PPC 750, without instruction scheduling, FPR allocation, and cross-function inlining, GCC + LTO beats 1-to-1 ASM.
+- **Espresso Paired-Singles in C (`NATIV_WIIU_PS=1`):** ran cleanly on real hardware, but tied / lost ~1 ms because taking `&V.d[k]` forces `VfpRegs` onto the stack and breaks register-to-register FPR usage.
+- **`NATIV_GX2_VFETCH=1`:** causes visual glitches on real hardware (needs shader-level debugging); keep `NATIV_GX2_VFETCH=0`.
 
 ---
 
-## Hallazgos en *Persona 4 Golden* (`PCSE00120`)
+## Real Wii U Hardware Limits (Espresso + Latte)
 
-Probado en hardware real como segundo título (16,132 funciones, ~1.22M instrucciones ARM):
+The Wii U features a **tri-core IBM PowerPC 750CL (Espresso) at 1.24 GHz**, **in-order** execution, no 128-bit SIMD (64-bit Paired-Singles only), and strict cache/pipeline latencies.
 
-- **Rendimiento:** corre a **28.7 – 30.0 fps clavados** (`33.3–34.9 ms/frame`), con `graphics` en **1.9 – 4.9 ms** en Core 2 y ~25 ms libres en Core 0 — confirmando que juegos mejor optimizados de Vita van sobrados de CPU/GPU en Wii U.
-- **Límite de 32 MB en `.text` (`abort called` al arrancar):**
-  - En C (`-O2`/`-Os` + LTO), el `.text` alcanzó **38.7 MB**, superando el límite de ~32 MB de PowerPC/CafeOS.
-  - Se resolvió usando `--ppc-asm` (bajando `.text` a **31.96 MB**, `23.57 MB` en RPX) y separando el compilador de shaders (`SPIRV-Cross` + `CafeGLSL`) a una librería dinámica aparte (**`nativ_shaders.rpl`**).
-- **Presión de RAM (MEM2):** P4G reserva **495 MiB** de *guest heap* + **40 MB** de arena GX2; el bloque contiguo libre cae a **4–8 MB**, por lo que `gfx_gx2.c` reduce automáticamente el presupuesto de cachés de vértices/índices de 24 MB a **5–6 MB**.
-- **Videos MP4 (`SceMp4`):** sin `h_mp4_fail` en `stubs.c`, `SceMp4_05474AF0` devolvía `0` (éxito) y el juego quedaba en pantalla negra esperando el video de intro. Devolviendo error (`0x80020001`), saltea el video y entra directo al juego. Queda pendiente implementar decodificación H.264 por hardware (`h264.rpl` de WUT) + demuxer `SceMp4` para reproducir cinemáticas.
-- **Texto dinámico en menús (`P4`/`P8`/`U8`):** el muestreo parcial de texturas (`tex_sig`) no siempre detectaba glifos nuevos escritos en el atlas de fuente; se agregó `NATIV_GX2_TEX_FULL_PAL=1` en `gfx_gx2.c` para hashear cada byte de texturas paletizadas/U8.
-- **Compilación de shaders en tiempo real:** al entrar por primera vez a escenas 3D nuevas, compilar ~15 shaders seguidos toma ~0.3–0.9 s por shader hasta quedar guardados en `sd:/nativ/cache/PCSE00120/`.
+1. **Why *God of War II* tops out at ~15–24 fps in heavy combat:**
+   - The PS Vita port of *God of War Collection* already ran at ~20–30 fps on Vita itself because it emits **700–950 draw calls**, **120k–150k triangles**, and up to **20,000 dynamic vertices** per frame.
+   - At 850–950 draws, **all 3 Espresso cores and the Latte GPU hit their simultaneous limit** (~35–45 ms across Cores 0/1/2 plus ~11–18 ms GPU/present wait).
+   - The only remaining high-impact optimization for extreme peaks would be fixing `NATIV_GX2_VFETCH=1` to offload vertex packing (7–13 ms on Core 2) to the GPU.
+2. **What to expect in other PS Vita games:**
+   - All recompiler, runtime, audio, and GX2 optimizations **carry over automatically to any other title**.
+   - Better-optimized Vita games typically emit **150–400 draw calls/frame**. In that range, this baseline already holds a **steady 29–30 fps** with headroom on all 3 cores and clean audio.
 
 ---
 
-## Configuración por juego (packs)
+## Findings in *Persona 4 Golden* (`PCSE00120`)
 
-Cada juego guarda **sus** ajustes de Wii U en su pack (`nativ/packs/<título>/pack.toml`, o el generado en `nativ/dump/packs/<título>/pack.toml`), en una sección `[wiiu]`:
+Tested on real hardware as a second title (16,132 functions, ~1.22M ARM instructions):
+
+- **Performance:** runs at a **locked 28.7 – 30.0 fps** (`33.3–34.9 ms/frame`), with `graphics` taking only **1.9 – 4.9 ms** on Core 2 and ~25 ms idle on Core 0 — confirming well-optimized Vita games have plenty of CPU/GPU headroom on Wii U.
+- **32 MB `.text` limit (`abort called` on boot):**
+  - Under C (`-O2`/`-Os` + LTO), `.text` reached **38.7 MB**, exceeding PowerPC/CafeOS's ~32 MB code limit.
+  - Solved by using `--ppc-asm` (shrinking `.text` to **31.96 MB**, `23.57 MB` RPX) and splitting the shader compiler (`SPIRV-Cross` + `CafeGLSL`) into a separate dynamic library (**`nativ_shaders.rpl`**).
+- **RAM pressure (MEM2):** P4G reserves **495 MiB** guest heap + **40 MB** GX2 arena; the largest contiguous free block drops to **4–8 MB**, so `gfx_gx2.c` automatically lowers the vertex/index cache budget from 24 MB down to **5–6 MB**.
+- **MP4 cutscenes (`SceMp4`):** without `h_mp4_fail` in `stubs.c`, `SceMp4_05474AF0` returned `0` (success) and the game hung on a black screen waiting for the intro video. Returning an error (`0x80020001`) skips the movie cleanly into gameplay. Hardware H.264 decoding (`h264.rpl` in WUT) + `SceMp4` demuxing remains pending for cutscene playback.
+- **Dynamic menu text (`P4`/`P8`/`U8`):** partial texture sampling (`tex_sig`) missed newly rasterized glyphs in the font atlas; `NATIV_GX2_TEX_FULL_PAL=1` was added in `gfx_gx2.c` to hash every byte of paletted/U8 textures.
+- **On-the-fly shader compilation:** entering new 3D areas for the first time compiles ~15 shaders back-to-back (~0.3–0.9 s each) until cached in `sd:/nativ/cache/PCSE00120/`.
+
+---
+
+## Per-Game Configuration (Packs)
+
+Each game stores **its** Wii U settings in its pack (`nativ/packs/<title>/pack.toml`, or the generated one in `nativ/dump/packs/<title>/pack.toml`), under a `[wiiu]` section:
 
 ```toml
 [wiiu]
-APP = "gow"                                   # nombre del .rpx (wiiu/apps/gow_nativ/gow.rpx)
-VARIANT = "abi"                               # carpeta del código generado: recomp_wiiu_abi
-RECOMP_FLAGS = "--abi-calls --abi-indirect"   # opciones del recompilador
-BUILD_ENV = "NATIV_LTO=1 NATIV_HOT_O3=game_part5,game_part6"   # opciones de build.sh (listas con comas)
-RUN_ENV = "RECOMP_CLOCK=fixed"                # ajustes del runtime solo para este juego
+APP = "gow"                                   # .rpx name (wiiu/apps/gow_nativ/gow.rpx)
+VARIANT = "abi"                               # generated code folder: recomp_wiiu_abi
+RECOMP_FLAGS = "--abi-calls --abi-indirect"   # recompiler flags
+BUILD_ENV = "NATIV_LTO=1 NATIV_HOT_O3=game_part5,game_part6"   # build.sh env (comma-separated lists)
+RUN_ENV = "RECOMP_CLOCK=fixed"                # runtime env for this game only
 ```
 
-**Regla:** un arreglo que un juego nuevo necesite va detrás de un interruptor (apagado por defecto) y se enciende en el pack de *ese* juego. Así un juego que ya funciona conserva los ajustes con los que se probó.
+**Rule:** any fix needed by a new game goes behind a switch (off by default) and is enabled in *that* game's pack, so already-working games keep their tested settings.
 
-- `nativ-wiiu/wiiu_common.txt`: lo que llevan **todos** los juegos en la consola.
-- `nativ-wiiu/tools/wiiu_game.py <título> show | launch | build | push`: muestra los ajustes, genera el `launch.txt`, compila el `.rpx` y lo sube a la consola, todo desde el pack.
-- Cada `.rpx` sabe de qué juego es y lee `sd:/nativ/<título>/launch.txt` y `sd:/nativ/<título>/override.txt` (pruebas de ese juego). `sd:/nativ/override.txt` queda solo para lo de la consola (la IP del log).
+- `nativ-wiiu/wiiu_common.txt`: shared settings applied to **all** games on the console.
+- `nativ-wiiu/tools/wiiu_game.py <title> show | launch | build | push`: prints settings, generates `launch.txt`, builds the `.rpx`, and uploads it to the console from the pack.
+- Each `.rpx` knows its title and reads `sd:/nativ/<title>/launch.txt` and `sd:/nativ/<title>/override.txt` (per-game testing). `sd:/nativ/override.txt` is reserved for console-wide settings (e.g. UDP log IP).
 
 ```sh
-NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py recompile PCSF00438   # usa VARIANT y RECOMP_FLAGS del pack
+NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py recompile PCSF00438   # uses pack's VARIANT and RECOMP_FLAGS
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 push
 ```
 
-## Compilación y Configuración Recomendada
+## Build & Recommended Setup
 
-### Build recomendado (MSYS2 / devkitPPC)
+### Recommended build (MSYS2 / devkitPPC)
 ```sh
 export DEVKITPRO=/c/devkitPro/opt/devkitpro
 export NATIV_HOT_O3="game_part5 game_part6 mod_libgxm_es4_part0 mod_libgxm_es4_part1"
@@ -146,7 +148,7 @@ NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 \
   runtime/platform/wiiu/build.sh <dir_recomp_wiiu_abi> <out.rpx>
 ```
 
-### `override.txt` en la SD de la Wii U (`sd:/nativ/override.txt`)
+### `override.txt` on the Wii U SD card (`sd:/nativ/override.txt`)
 ```ini
 NATIV_LOG_UDP=192.168.100.7
 NATIV_GX2_VFETCH=0
@@ -160,15 +162,15 @@ RECOMP_CLOCK_IDLE=1
 NATIV_GX2_WIN_KB=1
 ```
 
-### Subida por FTP a la consola (Aroma FTPiiU)
+### FTP upload to console (Aroma FTPiiU)
 ```powershell
 powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rpx <out.rpx> -Host_ 192.168.100.10
 ```
 
 ---
 
-## Créditos
+## Credits
 
-- **[TheLostPantheon / Project Nativ](https://github.com/TheLostPantheon/nativ):** proyecto base sobre el que se construye todo el recompilador ARMv7, runtime HLE, decodificador de texturas y arquitectura gráfica.
-- **[utsnik / mario-wiiu-ports](https://github.com/utsnik/mario-wiiu-ports):** shaders Latte ensamblados y registros GX2 usados en `present_shader.h` (`gx2_shader_pack.h`), además de la referencia de slots de pixel shader en `present_wiiu.c`.
-- **Antigravity (Google DeepMind AI):** asistencia técnica en optimización de Core 0/1/2, GX2, audio AX, backend PowerPC ASM, perfilado en hardware real, soporte inicial y documentación.
+- **[TheLostPantheon / Project Nativ](https://github.com/TheLostPantheon/nativ):** upstream base project providing the ARMv7 recompiler, HLE runtime, texture decoder, and graphics architecture.
+- **[utsnik / mario-wiiu-ports](https://github.com/utsnik/mario-wiiu-ports):** assembled Latte shaders and GX2 registers used in `present_shader.h` (`gx2_shader_pack.h`), plus the pixel shader input slot reference in `present_wiiu.c`.
+- **Antigravity (Google DeepMind AI):** technical assistance with Core 0/1/2 optimization, GX2, AX audio, PowerPC ASM backend, real-hardware profiling, initial game bring-up, and documentation.
