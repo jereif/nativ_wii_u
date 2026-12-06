@@ -174,4 +174,5 @@ powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rp
 - **[TheLostPantheon / Project Nativ](https://github.com/TheLostPantheon/nativ):** proyecto base sobre el que se construye todo el recompilador ARMv7, runtime HLE, decodificador de texturas y arquitectura gráfica.
 - **[utsnik / mario-wiiu-ports](https://github.com/utsnik/mario-wiiu-ports):** shaders Latte ensamblados y registros GX2 usados en `present_shader.h` (`gx2_shader_pack.h`), además de la referencia de slots de pixel shader en `present_wiiu.c`.
 - **[Exzap / CafeGLSL](https://github.com/Exzap/CafeGLSL):** compilador de shaders GLSL → GX2/Latte en consola (`libcafeglsl.a`) usado para compilar en tiempo de ejecución los shaders traducidos.
+- **[J-Glitch2502 / 3dii-u](https://github.com/J-Glitch2502/3dii-u):** referencia para alimentar las voces AX (`sndcore2`) mediante ring buffers (`audio_wiiu.c`), patrones de sincronización en WUT (`sync_wiiu.c`) y logging por red.
 - **Antigravity (Google DeepMind AI):** asistencia técnica en optimización de Core 0/1/2, GX2, audio AX, backend PowerPC ASM, perfilado en hardware real, soporte inicial y documentación.
