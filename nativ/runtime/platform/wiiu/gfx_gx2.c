@@ -367,6 +367,20 @@ static uint32_t tex_sig(const GfxTexture *t) {   /* 16 samples of 16 bytes over 
 	uint32_t bpp = (uint32_t)gfx_texture_bpp(t), span = bpp ? bpp * t->width * t->height : (uint32_t)t->width * t->height;
 	if (!span) span = 16;
 	uint32_t h = 2166136261u;
+	/* (2026-12-05) NATIV_GX2_TEX_FULL_PAL=1 (a game's pack: Persona 4 Golden's text): paletted and one-byte textures (P4, P8, U8 --
+	 * font atlases the game writes glyphs into as it goes) hashed whole, a change anywhere seen; the samples below cover under 1 %
+	 * of a page and a new glyph can fall between them, the old picture staying on the GPU */
+	static int full = -1; if (full < 0) { const char *e = getenv("NATIV_GX2_TEX_FULL_PAL"); full = e && *e == '1'; fprintf(stderr, "gx2: paletted textures' change detection: %s\n", full ? "every byte (NATIV_GX2_TEX_FULL_PAL)" : "samples"); }
+	const uint32_t base = t->format & 0xff000000u;
+	if (full && (base == 0x94000000u || base == 0x95000000u || base == 0x00000000u)) {
+		uint32_t w = t->width, ht = t->height;
+		if (((t->u_mode >> 4) & 3) == 1) { uint32_t p = 1; while (p < w) p <<= 1; w = p; p = 1; while (p < ht) p <<= 1; ht = p; }
+		else w = (t->format & 0xfff) ? (t->format & 0xfff) : (w + 7) & ~7u;
+		const uint32_t bytes = base == 0x94000000u ? w * ht / 2 : w * ht;
+		for (uint32_t off = 0; off + 4 <= bytes; off += 4) h = (h ^ RD32(t->data + off)) * 16777619u;
+		if (t->palette) for (int j = 0; j < (base == 0x95000000u ? 256 : 16); j++) h = (h ^ RD32(t->palette + 4 * j)) * 16777619u;
+		return h;
+	}
 	for (uint32_t k = 0; k < nsamp; k++) {
 		uint32_t off = (uint32_t)((uint64_t)span * k / nsamp) & ~3u;
 		for (int j = 0; j < 4; j++) h = (h ^ RD32(t->data + off + 4 * j)) * 16777619u;
@@ -437,6 +451,15 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 	uint8_t *buf = (uint8_t *)malloc((size_t)t->width * t->height * 4);
 	if (!buf) return;
 	gfx_decode_texture_rgba8(t, buf);
+	{	/* (diagnosis, temporary) NATIV_TEX_DUMP=1: 32x32 P4 textures (Persona 4 Golden's glyphs) written out, decoded and raw */
+		static int on = -1, n; if (on < 0) { const char *e = getenv("NATIV_TEX_DUMP"); on = e && *e == '1'; }
+		if (on && n < 40 && t->width == 32 && t->height == 32 && (t->format >> 24) == 0x94) {
+			char p[128]; snprintf(p, sizeof p, "fs:/vol/external01/nativ/texdump_%02d.bin", n++);
+			FILE *f = fopen(p, "wb");
+			if (f) { uint32_t h[6] = { t->data, t->format, t->palette, (uint32_t)(t->u_mode) | (uint32_t)t->mag_filter << 8, s->pitch, 0 }; fwrite(h, 4, 6, f);
+				fwrite(G(t->data), 1, 1024, f); fwrite(G(t->palette), 1, 64, f); fwrite(buf, 1, 4096, f); fclose(f); }
+		}
+	}
 	for (uint32_t y = 0; y < t->height; y++) memcpy((uint8_t *)s->image + (size_t)y * s->pitch * 4, buf + (size_t)y * t->width * 4, (size_t)t->width * 4);
 	free(buf);
 	DCFlushRange(s->image, s->imageSize);
@@ -525,40 +548,8 @@ static Shader *shaders[SHASH];
 static int nshaders, nshader_fail;
 static int cafe_up;
 
-/* SPIR-V -> GLSL, every resource named for the lookup after CafeGLSL; 0 on failure (the error to stderr) */
-static char *to_glsl(const uint32_t *words, uint32_t nwords) {
-	spvc_context ctx = 0; spvc_parsed_ir ir = 0; spvc_compiler comp = 0; spvc_compiler_options opt = 0; spvc_resources res = 0;
-	char *out = 0; const char *src = 0;
-	if (spvc_context_create(&ctx) != SPVC_SUCCESS) return 0;
-	if (spvc_context_parse_spirv(ctx, words, nwords, &ir) != SPVC_SUCCESS) goto done;
-	if (spvc_context_create_compiler(ctx, SPVC_BACKEND_GLSL, ir, SPVC_CAPTURE_MODE_TAKE_OWNERSHIP, &comp) != SPVC_SUCCESS) goto done;
-	spvc_compiler_create_compiler_options(comp, &opt);
-	spvc_compiler_options_set_uint(opt, SPVC_COMPILER_OPTION_GLSL_VERSION, 450);
-	spvc_compiler_options_set_bool(opt, SPVC_COMPILER_OPTION_GLSL_ES, SPVC_FALSE);
-	spvc_compiler_options_set_bool(opt, SPVC_COMPILER_OPTION_GLSL_VULKAN_SEMANTICS, SPVC_FALSE);
-	spvc_compiler_install_compiler_options(comp, opt);
-	if (spvc_compiler_create_shader_resources(comp, &res) == SPVC_SUCCESS) {
-		const spvc_reflected_resource *list; size_t n; char nm[32];
-		if (spvc_resources_get_resource_list_for_type(res, SPVC_RESOURCE_TYPE_UNIFORM_BUFFER, &list, &n) == SPVC_SUCCESS)
-			for (size_t i = 0; i < n; i++) {
-				unsigned set = spvc_compiler_get_decoration(comp, list[i].id, SpvDecorationDescriptorSet), b = spvc_compiler_get_decoration(comp, list[i].id, SpvDecorationBinding);
-				const int win = set == 0 && b == 1;
-				spvc_compiler_set_name(comp, list[i].base_type_id, win ? "NWIN" : "NSA");
-				spvc_compiler_set_name(comp, list[i].id, win ? "nwin" : "nsa");
-			}
-		if (spvc_resources_get_resource_list_for_type(res, SPVC_RESOURCE_TYPE_SAMPLED_IMAGE, &list, &n) == SPVC_SUCCESS)
-			for (size_t i = 0; i < n; i++) { snprintf(nm, sizeof nm, "NS%u", spvc_compiler_get_decoration(comp, list[i].id, SpvDecorationBinding)); spvc_compiler_set_name(comp, list[i].id, nm); }
-		if (spvc_resources_get_resource_list_for_type(res, SPVC_RESOURCE_TYPE_STAGE_INPUT, &list, &n) == SPVC_SUCCESS)
-			for (size_t i = 0; i < n; i++) { snprintf(nm, sizeof nm, "a%u", spvc_compiler_get_decoration(comp, list[i].id, SpvDecorationLocation)); spvc_compiler_set_name(comp, list[i].id, nm); }
-		if (spvc_resources_get_resource_list_for_type(res, SPVC_RESOURCE_TYPE_STAGE_OUTPUT, &list, &n) == SPVC_SUCCESS)
-			for (size_t i = 0; i < n; i++) { snprintf(nm, sizeof nm, "o%u", spvc_compiler_get_decoration(comp, list[i].id, SpvDecorationLocation)); spvc_compiler_set_name(comp, list[i].id, nm); }
-	}
-	if (spvc_compiler_compile(comp, &src) == SPVC_SUCCESS && src) out = strdup(src);
-done:
-	if (!out) fprintf(stderr, "gx2: SPIRV-Cross: %s\n", spvc_context_get_last_error_string(ctx));
-	spvc_context_destroy(ctx);
-	return out;
-}
+char *ns_to_glsl(const uint32_t *words, uint32_t nwords);   /* shaders_glsl.c (or the RPL's, through shaders_stub.c) */
+#define to_glsl ns_to_glsl
 /* SPIRV-Cross and CafeGLSL run on a thread of their own with a deep stack (NATIV_GX2_STACK_MB, default 16): SPIRV-Cross
  * keeps a 4 KB string buffer in many of its recursive frames, more than a guest thread's 2 MB may hold for a big shader
  * (no guard page on the Wii U). (The "umat1x4" vectors once blamed on it were Cemu's: see tools/build_spirv_cross.sh) */
@@ -1678,6 +1669,7 @@ static void w_draw(const GfxDraw *d) {
 			        r->ftex[i] == &dummy_tex ? "dummy" : r->ftex_e[i] ? "texture" : "target"); }
 		const float *pf = (const float *)r->vbuf;
 		fprintf(stderr, "    v0 words %08x %08x %08x %08x | %g %g %g %g\n", ((uint32_t *)r->vbuf)[0], ((uint32_t *)r->vbuf)[1], ((uint32_t *)r->vbuf)[2], ((uint32_t *)r->vbuf)[3], pf[0], pf[1], pf[2], pf[3]);
+		if (nv <= 4) for (uint32_t v = 0; v < nv; v++) { const float *q = pf + (size_t)v * (stride / 4); fprintf(stderr, "    v%u (%u words):", v, stride / 4); for (uint32_t k = 0; k < stride / 4 && k < 16; k++) fprintf(stderr, " %g", q[k]); fprintf(stderr, "\n"); }
 		fprintf(stderr, "    vSA:"); for (int q = 0; q < 16; q++) fprintf(stderr, " %g", vdraw.sa[q].f); fprintf(stderr, "\n");
 		fprintf(stderr, "    fSA:"); for (int q = 0; q < 16; q++) fprintf(stderr, " %08x", fdraw.sa[q].u); fprintf(stderr, "\n");
 	}
@@ -2101,6 +2093,14 @@ static void exec_draw(DrawRec *r) {
 		GX2SetVertexTexture(&r->wtex, (uint32_t)vs->win_loc); GX2SetVertexSampler(&r->wsamp, (uint32_t)vs->win_loc);
 	}
 	if (fs->sa_loc >= 0) GX2SetPixelUniformBlock((uint32_t)fs->sa_loc, fs->sa_size ? fs->sa_size : ub, r->fub);
+	/* (2026-12-05) NATIV_GX2_FETCH_SYNC=1 (a game's pack: Persona 4 Golden): a fragment program that reads the colour it draws over
+	 * (FRAGCOLOR, the target bound as a texture) needs the earlier draws' pixels out of the colour cache first -- the texture cache
+	 * alone was invalidated, so overlapping letters were blended over a stale picture and each glyph's box wiped its neighbour's
+	 * right side ("o" shown as "c"). The PC reads the framebuffer natively */
+	if (fs->fetch && fs->nsmp < 24 && r->ftex[fs->nsmp]) {
+		static int fs_on = -1; if (fs_on < 0) { const char *e = getenv("NATIV_GX2_FETCH_SYNC"); fs_on = e && *e == '1'; fprintf(stderr, "gx2: framebuffer reads %s\n", fs_on ? "synced with the colour cache (NATIV_GX2_FETCH_SYNC)" : "from the texture cache only"); }
+		if (fs_on) { const GX2Surface *cs = &r->ftex[fs->nsmp]->surface; GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, cs->image, cs->imageSize); }
+	}
 	for (int i = 0; i < fs->nsmp + (fs->fetch ? 1 : 0) && i < 24; i++) {
 		if (fs->smp_loc[i] < 0 || !r->ftex[i]) continue;
 		tex_invalidate(r->ftex[i], r->ftex_e[i]);

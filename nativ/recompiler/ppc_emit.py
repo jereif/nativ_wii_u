@@ -199,6 +199,16 @@ def _flags_liveness(insns, branch_targets):
     return live_out
 
 
+def _imm_carry(f, i, op, body):
+    """C from a rotated Thumb-2 modified immediate for the flag-setting logical ops, mov, mvn and tst (recomp.py
+    imm_carry; None: C unchanged). 2026-12-05: the assembly left C as it was."""
+    if op.type == ARM_OP_IMM:
+        c = f.imm_carry(i)
+        if c is not None:
+            body.append(f"\tli\t%r0, {c}")
+            body.append(f"\tstw\t%r0, 72(%r30)")
+
+
 def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
     """Try to emit PowerPC 750 assembly for Fn `f`.
     Returns list of assembly lines on success, or raises PpcFallback.
@@ -677,6 +687,8 @@ def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
             else:
                 body.append(f"\tmr\t%r3, {R(base_rn)}")
             is_load = m.startswith("ldm")
+            if i.writeback and not is_load and base_rn in rlist:
+                raise PpcFallback("stm_base_in_list")   # (2026-12-05: the written-back base was stored; C does it right)
             if i.writeback and not is_load:
                 if is_db:
                     body.append(f"\tmr\t{R(base_rn)}, %r3")
@@ -775,6 +787,7 @@ def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
                     body.append(f"\tmr\t{R(rd)}, {val}")
             if sets_f and need_f:
                 emit_nz(R(rd))
+                _imm_carry(f, i, ops[1], body)
         elif bm == "mvn":
             rd = reg_num(ops[0], i)
             if rd == 15:
@@ -786,6 +799,7 @@ def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
                 body.append(f"\tnor\t{R(rd)}, {val}, {val}")
             if sets_f and need_f:
                 emit_nz(R(rd))
+                _imm_carry(f, i, ops[1], body)
         elif m == "adr":
             rd = reg_num(ops[0], i)
             if rd == 15 or ops[1].type != ARM_OP_IMM:
@@ -811,6 +825,7 @@ def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
                 b = eval_shifter(ops[1], i, "%r6", need_c=True)
                 body.append(f"\tand\t%r7, {a}, {b}")
                 emit_nz("%r7")
+                _imm_carry(f, i, ops[1], body)
 
         # ---- ALU: add / sub / rsb ----
         elif bm in ("add", "sub", "rsb"):
@@ -880,6 +895,7 @@ def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
                 body.append(f"\t{ppc_op}\t{R(rd)}, {a}, {b}")
             if sets_f and need_f:
                 emit_nz(R(rd))
+                _imm_carry(f, i, op_b, body)
 
         # ---- Shifts: lsl / lsr / asr / ror ----
         elif bm in ("lsl", "lsr", "asr", "ror"):
@@ -1153,6 +1169,11 @@ def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
                     bits = struct.unpack("<I", struct.pack("<f", ops[1].fp))[0]
                     _imm32(body, "%r4", bits)
                     body.append(f"\tstw\t%r4, {S_OFF(v0[1])}(%r30)")
+                elif v0 and v0[0] == "d" and ops[1].type == ARM_OP_FP and m == "vmov.f32":
+                    # NEON vmov.f32 dN, #imm: both float lanes (2026-12-05: written as one double -- 1.0 became 1.875, 0.0)
+                    _imm32(body, "%r4", struct.unpack("<I", struct.pack("<f", ops[1].fp))[0])
+                    body.append(f"\tstw\t%r4, {D_OFF(v0[1]) + 4}(%r30)")
+                    body.append(f"\tstw\t%r4, {D_OFF(v0[1])}(%r30)")
                 elif v0 and v0[0] == "d" and ops[1].type == ARM_OP_FP:
                     lo, hi = struct.unpack("<II", struct.pack("<d", ops[1].fp))
                     _imm32(body, "%r4", lo)

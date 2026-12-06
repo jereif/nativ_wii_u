@@ -6,6 +6,10 @@ DEFAULTS below. Then:
                            its eboot.bin.elf: vitarecomp import tells a copy's version by it), status (recommended: the
                            one to play; supported: plays) and the settings that differ in that build (HOOKS, IHOOKS,
                            GAME_ADDRS, FUNCTION_SEEDS...). A copy with no version recorded reads the first one's.
+  [wiiu]                   the Wii U build's settings for this game (2026-12-05), read as WIIU_<KEY>: VARIANT (the generated
+                           code's folder, recomp_wiiu_<VARIANT>), RECOMP_FLAGS (recomp.py's options), BUILD_ENV (build.sh's
+                           NAME=value words), RUN_ENV (the runtime's, written into the game's own launch.txt), APP (the
+                           RPX's name). One game's Wii U switches never reach another's (nativ-wiiu/tools/wiiu_game.py).
   [when.<NAME>]            settings for when the environment has NAME set (not empty), after the version's:
                            KEY = "..." replaces, append.KEY = "..." adds words to it.
 VERSIONS, the "<version>=<sha256>:<status> ..." list the rest of the pipeline reads, is made from the version tables.
@@ -27,7 +31,9 @@ DEFAULTS = {
     "TEST_TOLERANCE": "1", "ELF": "eboot.bin.elf", "HOOKS": "", "IHOOKS": "", "MOD_HOOKS": "", "MOD_IHOOKS": "",
     "GAME_ADDRS": "", "TITLE_ID": "", "VERSIONS": "", "UPDATE_NOTE": "", "FUNCTION_SEEDS": "", "ONLINE_VERSIONS": "",
     "TIER": "", "GENERATED": "", "FEATURES": "", "LANGUAGES": "",
+    "WIIU_VARIANT": "", "WIIU_RECOMP_FLAGS": "", "WIIU_BUILD_ENV": "", "WIIU_RUN_ENV": "", "WIIU_APP": "",
 }
+WIIU_KEYS = ("VARIANT", "RECOMP_FLAGS", "BUILD_ENV", "RUN_ENV", "APP")   # [wiiu]'s settings
 # FEATURES: the names a pack may list, the README table's column for each, and what in the pack's settings makes the
 # feature (None: nothing to check it against)
 FEATURE_NAMES = {
@@ -78,8 +84,12 @@ def read(path):
         with open(path, "rb") as f: t = tomllib.load(f)
     except tomllib.TOMLDecodeError as e:
         raise PackError(f"{path}: {e}")
-    versions, when = t.pop("versions", {}), t.pop("when", {})
+    versions, when, wiiu = t.pop("versions", {}), t.pop("when", {}), t.pop("wiiu", {})
     settings = {k: _value(path, k, val) for k, val in t.items()}
+    if not isinstance(wiiu, dict): raise PackError(f"{path}: [wiiu] isn't a table")
+    for k, val in wiiu.items():
+        if k not in WIIU_KEYS: raise PackError(f"{path}: [wiiu] {k}: one of {', '.join(WIIU_KEYS)}")
+        settings["WIIU_" + k] = _value(path, k, val)
     for name, x in versions.items():
         if not isinstance(x, dict): raise PackError(f"{path}: versions.{name} isn't a table")
         if not re.fullmatch(r"[0-9a-f]{64}", str(x.get("sha256", ""))): raise PackError(f"{path}: version {name}: sha256 isn't 64 hex digits")

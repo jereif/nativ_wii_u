@@ -1,5 +1,11 @@
 # Project Nativ — Wii U Port & Optimizations
 
+> [!WARNING]
+> **Repositorio experimental:** tanto **God of War II (`PCSF00438`)** como **Persona 4 Golden (`PCSE00120`)** son actualmente **inestables** (pueden presentar cuelgues, pausas largas al compilar shaders, fallos gráficos/de texto o funciones sin implementar como cinemáticas MP4). Úsalo únicamente con fines de prueba y desarrollo.
+
+> [!NOTE]
+> Este proyecto, su port a Wii U, optimizaciones y documentación fueron desarrollados con **asistencia de IA (Antigravity / Gemini)** junto con pruebas y depuración en hardware real.
+
 Port y optimización de **Project Nativ** (recompilador estático de PS Vita ARMv7 → C + runtime HLE/GX2) ejecutándose de forma nativa en **Nintendo Wii U** (hardware real con Aroma).
 
 Todas las optimizaciones fueron medidas y verificadas en consola real usando **God of War II (`PCSF00438`)** como caso de prueba de estrés (uno de los juegos más pesados y peor optimizados del catálogo de PS Vita, con hasta 850–950 *draw calls* y 140k+ triángulos por frame).
@@ -90,6 +96,46 @@ La Wii U cuenta con un **IBM PowerPC 750CL tri-core (Espresso) a 1.24 GHz**, arq
 
 ---
 
+## Hallazgos en *Persona 4 Golden* (`PCSE00120`)
+
+Probado en hardware real como segundo título (16,132 funciones, ~1.22M instrucciones ARM):
+
+- **Rendimiento:** corre a **28.7 – 30.0 fps clavados** (`33.3–34.9 ms/frame`), con `graphics` en **1.9 – 4.9 ms** en Core 2 y ~25 ms libres en Core 0 — confirmando que juegos mejor optimizados de Vita van sobrados de CPU/GPU en Wii U.
+- **Límite de 32 MB en `.text` (`abort called` al arrancar):**
+  - En C (`-O2`/`-Os` + LTO), el `.text` alcanzó **38.7 MB**, superando el límite de ~32 MB de PowerPC/CafeOS.
+  - Se resolvió usando `--ppc-asm` (bajando `.text` a **31.96 MB**, `23.57 MB` en RPX) y separando el compilador de shaders (`SPIRV-Cross` + `CafeGLSL`) a una librería dinámica aparte (**`nativ_shaders.rpl`**).
+- **Presión de RAM (MEM2):** P4G reserva **495 MiB** de *guest heap* + **40 MB** de arena GX2; el bloque contiguo libre cae a **4–8 MB**, por lo que `gfx_gx2.c` reduce automáticamente el presupuesto de cachés de vértices/índices de 24 MB a **5–6 MB**.
+- **Videos MP4 (`SceMp4`):** sin `h_mp4_fail` en `stubs.c`, `SceMp4_05474AF0` devolvía `0` (éxito) y el juego quedaba en pantalla negra esperando el video de intro. Devolviendo error (`0x80020001`), saltea el video y entra directo al juego. Queda pendiente implementar decodificación H.264 por hardware (`h264.rpl` de WUT) + demuxer `SceMp4` para reproducir cinemáticas.
+- **Texto dinámico en menús (`P4`/`P8`/`U8`):** el muestreo parcial de texturas (`tex_sig`) no siempre detectaba glifos nuevos escritos en el atlas de fuente; se agregó `NATIV_GX2_TEX_FULL_PAL=1` en `gfx_gx2.c` para hashear cada byte de texturas paletizadas/U8.
+- **Compilación de shaders en tiempo real:** al entrar por primera vez a escenas 3D nuevas, compilar ~15 shaders seguidos toma ~0.3–0.9 s por shader hasta quedar guardados en `sd:/nativ/cache/PCSE00120/`.
+
+---
+
+## Configuración por juego (packs)
+
+Cada juego guarda **sus** ajustes de Wii U en su pack (`nativ/packs/<título>/pack.toml`, o el generado en `nativ/dump/packs/<título>/pack.toml`), en una sección `[wiiu]`:
+
+```toml
+[wiiu]
+APP = "gow"                                   # nombre del .rpx (wiiu/apps/gow_nativ/gow.rpx)
+VARIANT = "abi"                               # carpeta del código generado: recomp_wiiu_abi
+RECOMP_FLAGS = "--abi-calls --abi-indirect"   # opciones del recompilador
+BUILD_ENV = "NATIV_LTO=1 NATIV_HOT_O3=game_part5,game_part6"   # opciones de build.sh (listas con comas)
+RUN_ENV = "RECOMP_CLOCK=fixed"                # ajustes del runtime solo para este juego
+```
+
+**Regla:** un arreglo que un juego nuevo necesite va detrás de un interruptor (apagado por defecto) y se enciende en el pack de *ese* juego. Así un juego que ya funciona conserva los ajustes con los que se probó.
+
+- `nativ-wiiu/wiiu_common.txt`: lo que llevan **todos** los juegos en la consola.
+- `nativ-wiiu/tools/wiiu_game.py <título> show | launch | build | push`: muestra los ajustes, genera el `launch.txt`, compila el `.rpx` y lo sube a la consola, todo desde el pack.
+- Cada `.rpx` sabe de qué juego es y lee `sd:/nativ/<título>/launch.txt` y `sd:/nativ/<título>/override.txt` (pruebas de ese juego). `sd:/nativ/override.txt` queda solo para lo de la consola (la IP del log).
+
+```sh
+NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py recompile PCSF00438   # usa VARIANT y RECOMP_FLAGS del pack
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 push
+```
+
 ## Compilación y Configuración Recomendada
 
 ### Build recomendado (MSYS2 / devkitPPC)
@@ -118,3 +164,11 @@ NATIV_GX2_WIN_KB=1
 ```powershell
 powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rpx <out.rpx> -Host_ 192.168.100.10
 ```
+
+---
+
+## Créditos
+
+- **[TheLostPantheon / Project Nativ](https://github.com/TheLostPantheon/nativ):** proyecto base sobre el que se construye todo el recompilador ARMv7, runtime HLE, decodificador de texturas y arquitectura gráfica.
+- **[utsnik / mario-wiiu-ports](https://github.com/utsnik/mario-wiiu-ports):** shaders Latte ensamblados y registros GX2 usados en `present_shader.h` (`gx2_shader_pack.h`), además de la referencia de slots de pixel shader en `present_wiiu.c`.
+- **Antigravity (Google DeepMind AI):** asistencia técnica en optimización de Core 0/1/2, GX2, audio AX, backend PowerPC ASM, perfilado en hardware real, soporte inicial y documentación.

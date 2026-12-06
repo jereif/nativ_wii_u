@@ -1,0 +1,8 @@
+:TEXT
+ns_rpl_to_glsl
+ns_rpl_free
+InitGLSLCompiler
+GetGLSLCompilerVersion
+CompileVertexShader
+CompilePixelShader
+gx2_write_gsh

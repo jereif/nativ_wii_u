@@ -17,8 +17,10 @@ ELF2RPL="$DKP_POSIX/tools/bin/elf2rpl"
 # NATIV_LTO=1 (2026-12-01): the game's parts compiled to GIMPLE and optimised together at the link (-flto): a call across parts, or to a
 # function of the same part GCC left as a call, can be inlined, and the registers a call wrote to the Cpu and its callee read back
 # need not go through memory. Its own object folder, so the usual build stays as it was
+GOPT=${NATIV_GAME_OPT:--O2}
 LTOF=""; LTOL=""; OBJN=obj_wiiu
-if [ "${NATIV_LTO:-0}" = 1 ]; then LTOF="-flto=${NATIV_LTO_JOBS:-16} -fno-fat-lto-objects"; LTOL="-flto=${NATIV_LTO_JOBS:-16} -O2 -flto-partition=balanced"; OBJN=obj_wiiu_lto; fi
+if [ "$GOPT" != "-O2" ]; then OBJN=${OBJN}_$(echo "$GOPT" | tr -cd 'a-zA-Z0-9'); fi
+if [ "${NATIV_LTO:-0}" = 1 ]; then LTOF="-flto=${NATIV_LTO_JOBS:-16} -fno-fat-lto-objects"; LTOL="-flto=${NATIV_LTO_JOBS:-16} $GOPT -flto-partition=balanced"; OBJN=${OBJN}_lto; fi
 # NATIV_BOUNDS=1 (2026-12-03): every guest access checked against the window (rt.h RECOMP_WIIU_BOUNDS), its own objects
 if [ "${NATIV_BOUNDS:-0}" = 1 ]; then OBJN=${OBJN}_bounds; fi
 # NATIV_NO_SCALAR_FZ=1: direct VFP float ops without per-op noinline FZS calls (rt.h RECOMP_NO_SCALAR_FZ)
@@ -38,8 +40,15 @@ BOUNDSF=""; if [ "${NATIV_BOUNDS:-0}" = 1 ]; then BOUNDSF="-DRECOMP_WIIU_BOUNDS"
 COMMON="$ARCH -O2 -ffp-contract=off -fno-strict-aliasing -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ $BOUNDSF $NOFZF $FASTFZF $PSF $FPROFF -I$DKP_POSIX/wut/include"   # (-DRECOMP_FPROF: the game-code profiler, rt.h ENTER: on for a profile, off for play)
 INC=""; for d in core gfx audio media input net ui platform debug; do INC="$INC -I$RT/$d"; done
 RTFLAGS="$COMMON -w -I$SPVC -I$CAFE/include -include $RT/platform/wiiu/wiiu_compat.h $INC -I$ROOT/recompiler -I$ROOT -I$ROOT/toolchain/zlib-src -D_POSIX_THREAD_SAFE_FUNCTIONS"
-GAMEFLAGS="$COMMON -w -I$ROOT/recompiler -I$RECOMP $LTOF"
+GAMEFLAGS="$COMMON $GOPT -w -I$ROOT/recompiler -I$RECOMP $LTOF"
 JOBS=${NATIV_WIIU_JOBS:-8}
+# NATIV_WIIU_TITLE=<title> (2026-12-05, wiiu_game.py sets it from the pack): the RPX knows its game and reads nativ/<title>/launch.txt and
+# nativ/<title>/override.txt (platform_wiiu.c); without it, the card's nativ/launch.txt as before. Kept in a header in the objects'
+# folder (one per generated-code folder: one game), platform_wiiu.o rebuilt when it changes
+TITLEH="$OBJ/rt/wiiu_title.h"; TITLEW="#define NATIV_WIIU_TITLE \"${NATIV_WIIU_TITLE:-}\""
+if [ -z "${NATIV_WIIU_TITLE:-}" ]; then TITLEW="/* no title: the card's nativ/launch.txt */"; fi
+if [ ! -f "$TITLEH" ] || [ "$(cat "$TITLEH")" != "$TITLEW" ]; then printf '%s\n' "$TITLEW" > "$TITLEH"; rm -f "$OBJ/rt/platform_wiiu.o"; fi
+RTFLAGS="$RTFLAGS -I$OBJ/rt"
 # the sound (NGS mixer, ATRAC9 decoder): -O3 and fused multiply-adds (fmadd) -- its float math needn't match the Vita bit for bit
 FASTF="-O3 -ffp-contract=fast"
 
@@ -62,7 +71,18 @@ compile() {   # flags src obj
 	compile "$RTFLAGS" "$RT/gfx/gxm_sony.c" "$OBJ/rt/gxm_sony.o"
 	compile "$RTFLAGS" "$RT/platform/wiiu/gfx_gpu_stub.c" "$OBJ/rt/gfx_gpu_stub.o"
 	compile "$RTFLAGS -O3" "$RT/platform/wiiu/gfx_gx2.c" "$OBJ/rt/gfx_gx2.o"   # (-O3: the graphics worker, the busiest thread)
-	if [ ! -f "$OBJ/rt/gfx_gx2_gfd.o" ] || [ "$RT/platform/wiiu/gfx_gx2_gfd.cpp" -nt "$OBJ/rt/gfx_gx2_gfd.o" ]; then echo "$CXX $COMMON -std=c++17 -I$CAFE/include -c $RT/platform/wiiu/gfx_gx2_gfd.cpp -o $OBJ/rt/gfx_gx2_gfd.o"; fi   # (the shader cache's GFD writer: C++)
+	# (2026-12-05) NATIV_SHADER_RPL=1: SPIRV-Cross and CafeGLSL in nativ_shaders.rpl (the RPX's code must stay under 32 MiB)
+	if [ "${NATIV_SHADER_RPL:-0}" = 1 ]; then
+		mkdir -p "$OBJ/rpl"; rm -f "$OBJ/rt/shaders_glsl.o"
+		compile "$RTFLAGS" "$RT/platform/wiiu/shaders_stub.c" "$OBJ/rt/shaders_stub.o"
+		compile "$RTFLAGS" "$RT/platform/wiiu/shaders_glsl.c" "$OBJ/rpl/shaders_glsl.o"
+		compile "$RTFLAGS" "$RT/platform/wiiu/shaders_rpl.c" "$OBJ/rpl/shaders_rpl.o"
+	else
+		rm -f "$OBJ/rt/shaders_stub.o"
+		compile "$RTFLAGS" "$RT/platform/wiiu/shaders_glsl.c" "$OBJ/rt/shaders_glsl.o"
+	fi
+	GFDO="$OBJ/rt/gfx_gx2_gfd.o"; if [ "${NATIV_SHADER_RPL:-0}" = 1 ]; then rm -f "$GFDO"; GFDO="$OBJ/rpl/gfx_gx2_gfd.o"; mkdir -p "$OBJ/rpl"; fi   # (its GFD writer is CafeGLSL's: with it)
+	if [ ! -f "$GFDO" ] || [ "$RT/platform/wiiu/gfx_gx2_gfd.cpp" -nt "$GFDO" ]; then echo "$CXX $COMMON -std=c++17 -I$CAFE/include -c $RT/platform/wiiu/gfx_gx2_gfd.cpp -o $GFDO"; fi   # (the shader cache's GFD writer: C++)
 	for s in gfx_dispatch gfx_soft usse usse_spirv; do compile "$RTFLAGS -O3" "$RT/gfx/$s.c" "$OBJ/rt/$s.o"; done   # (-O3: the secondary programs' interpreter and the vertex packer run on the graphics worker)   # (the software renderer, RECOMP_GFX=soft; its decoders and packer serve the GX2 backend too)
 	compile "$RTFLAGS" "$RT/platform/wiiu/present_wiiu.c" "$OBJ/rt/present_wiiu.o"
 	if [ ! -f "$OBJ/rt/ppc_trampoline.o" ] || [ "$RT/platform/wiiu/ppc_trampoline.S" -nt "$OBJ/rt/ppc_trampoline.o" ]; then echo "$CC $ARCH -c $RT/platform/wiiu/ppc_trampoline.S -o $OBJ/rt/ppc_trampoline.o"; fi
@@ -89,6 +109,17 @@ fi
 WRAP=""; for f in lock_acquire lock_try_acquire lock_release lock_close lock_acquire_recursive lock_try_acquire_recursive lock_release_recursive lock_close_recursive cond_signal cond_broadcast cond_close cond_wait cond_wait_recursive; do WRAP="$WRAP -Wl,--wrap=__syscall_$f"; done
 # the system's file calls, all made by one thread of ours off core 2 (fsio_wiiu.c)
 for f in ChangeDir ChangeMode CloseDir CloseFile FlushFile GetDeviceInfo GetFreeSpaceSize GetStat GetStatFile MakeDir OpenDir OpenFileEx ReadDir ReadFile Remove Rename RewindDir SetPosFile TruncateFile WriteFile; do WRAP="$WRAP -Wl,--wrap=FSA$f"; done
-"$CXX" $ARCH $LTOL $WRAP -specs="$DEVKITPRO/wut/share/wut.specs" "$OBJ"/rt/*.o "$OBJ"/zlib/*.o "$OBJ"/at9/*.o "$OBJ"/game/*.o "$SPVC_LIB" "$CAFE/lib/libcafeglsl.a" -L"$DKP_POSIX/wut/lib" -lwut -lstdc++ -lm -o "${OUT%.rpx}.elf"
+SHADERLIBS="$SPVC_LIB $CAFE/lib/libcafeglsl.a"
+if [ "${NATIV_SHADER_RPL:-0}" = 1 ]; then
+	SHADERLIBS=""
+	# nativ_shaders.rpl, beside the RPX (shaders_rpl.c): wut's RPL entry, its exports from shaders_exports.def
+	"$DEVKITPRO/tools/bin/rplexportgen" "$RT/platform/wiiu/shaders_exports.def" "$OBJ/rpl/exports.s"
+	"$CC" $ARCH -x assembler-with-cpp -c "$OBJ/rpl/exports.s" -o "$OBJ/rpl/exports.o"
+	RPL="$(dirname "$OUT")/nativ_shaders.rpl"
+	"$CXX" $ARCH -specs="$DEVKITPRO/wut/share/wut.specs" -specs="$DEVKITPRO/wut/share/rpl.specs" "$OBJ"/rpl/*.o "$SPVC_LIB" "$CAFE/lib/libcafeglsl.a" -L"$DKP_POSIX/wut/lib" -lwut -lstdc++ -lm -Wl,--gc-sections -Wl,-u,InitGLSLCompiler -Wl,--entry=nativ_rpl_start -o "${RPL%.rpl}.elf"
+	"$ELF2RPL" --rpl "${RPL%.rpl}.elf" "$RPL"
+	echo "built $RPL"
+fi
+"$CXX" $ARCH $LTOL $WRAP -specs="$DEVKITPRO/wut/share/wut.specs" "$OBJ"/rt/*.o "$OBJ"/zlib/*.o "$OBJ"/at9/*.o "$OBJ"/game/*.o $SHADERLIBS -L"$DKP_POSIX/wut/lib" -lwut -lstdc++ -lm -o "${OUT%.rpx}.elf"
 "$ELF2RPL" "${OUT%.rpx}.elf" "$OUT"
 echo "built $OUT"

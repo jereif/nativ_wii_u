@@ -478,7 +478,8 @@ class Game:
         # NATIV_TARGET=wiiu: the Wii U build (nativ-wiiu): its own analysis and generated code beside the PC's (analysis_wiiu,
         # recomp_wiiu), the imported variables' slots moved into the console's guest window (WIIU_VAR_BASE: runtime/core/main.c)
         self.ANA = os.path.join(self.W, "analysis_wiiu" if WIIU else "analysis")
-        self.OUT = os.path.join(self.W, "recomp_wiiu" if WIIU else "recomp")
+        # (a pack's [wiiu] VARIANT: its own folder of generated code, recomp_wiiu_<VARIANT>, as the recompiler options it is made with differ)
+        self.OUT = os.path.join(self.W, ("recomp_wiiu" + ("_" + c["WIIU_VARIANT"] if c.get("WIIU_VARIANT") else "")) if WIIU else "recomp")
         self.SEEDS = os.path.join(DUMP, "decrypted", "seeds")   # firmware modules' missed functions (offsets), shared by every game
         # RECOMP_BIN=<name>: build/test a second host binary (<base>_<name>, test_<name>/) alongside the
         # usual one, so two sessions can build and run the same game without clobbering each other
@@ -644,10 +645,10 @@ def cmd_recompile(g):
         if m == "libgxm_es4" and ":gxm_register" not in f" {g.MOD_HOOKS} ": mh.append(f"{lo + 0x15c38:#x}:gxm_register")
         mih = [h for h in g.MOD_IHOOKS.split() if inside(h)]
         mhk = (["--hooks", " ".join(mh)] if mh else []) + (["--insn-hooks", " ".join(mih)] if mih else [])
-        run_filtered([PY, os.path.join(RECOMPILER, "recomp.py"), os.path.join(g.ANA, m + ".data.json"), os.path.join(OUT, f"mod_{m}.c"), "--split", "2", "--module", m] + mhk, "functions,")
+        run_filtered([PY, os.path.join(RECOMPILER, "recomp.py"), os.path.join(g.ANA, m + ".data.json"), os.path.join(OUT, f"mod_{m}.c"), "--split", "2", "--module", m] + mhk + ([f for f in (g.c.get("WIIU_RECOMP_FLAGS") or "").split() if f != "--ppc-asm"] if WIIU else []) + (ENV.get("RECOMP_PY_FLAGS") or "").split(), "functions,")   # (2026-12-05: the pack's flags for the modules too, the assembly backend only for the game)
         run_filtered([PY, os.path.join(RECOMPILER, "mkimage.py"), os.path.join(g.ANA, m + ".data.json"), os.path.join(OUT, m + ".img"), g.modelf(m), "--module"], "EXPT")
     hk = (["--hooks", g.HOOKS] if g.HOOKS else []) + (["--insn-hooks", g.IHOOKS] if g.IHOOKS else [])
-    run([PY, os.path.join(RECOMPILER, "recomp.py"), g.DATA, os.path.join(OUT, g.BASE + ".c"), "--split", g.SPLIT] + hk + (ENV.get("RECOMP_PY_FLAGS") or "").split())   # RECOMP_PY_FLAGS: extra options for an A/B (--unordered-loads)
+    run([PY, os.path.join(RECOMPILER, "recomp.py"), g.DATA, os.path.join(OUT, g.BASE + ".c"), "--split", g.SPLIT] + hk + ((g.c.get("WIIU_RECOMP_FLAGS") or "").split() if WIIU else []) + (ENV.get("RECOMP_PY_FLAGS") or "").split())   # (the pack's [wiiu] RECOMP_FLAGS, then the environment's)   # RECOMP_PY_FLAGS: extra options for an A/B (--unordered-loads)
     run_filtered([PY, os.path.join(RECOMPILER, "mkimage.py"), g.DATA, os.path.join(OUT, g.BASE + ".img"), os.path.join(W, "elf", g.ELF)], "TLS|VARS")
     with open(os.path.join(OUT, ".recompile_inputs"), "w", newline="\n") as f: f.write(recompile_inputs(g) + "\n")   # (ready's)
 

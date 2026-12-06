@@ -1,0 +1,6 @@
+# Settings every game gets on the Wii U (nativ-wiiu/tools/wiiu_game.py writes them into each game's launch.txt). Only what is
+# right for ALL games belongs here: a switch one game needs goes into its pack's [wiiu] RUN_ENV instead.
+NATIV_QUANTUM=0      # no 1 ms run quantum: it froze the console (2026-12-03)
+NATIV_FS_THREAD=1    # every file call on one thread of its own, off core 2 (fsio_wiiu.c)
+NATIV_FS_DIRECT=1    # file requests sent to /dev/fsa directly (fsa_direct_wiiu.c; checked by its self-test at start)
+NATIV_GX2_VFETCH=0   # vertex fetch on the GPU: visual glitches on the console, off

@@ -193,6 +193,25 @@ void plat_wiiu_console_init(void) { devoptab_list[STD_OUT] = &console_dot; devop
 #ifndef NATIV_WIIU_LAUNCH
 #define NATIV_WIIU_LAUNCH "fs:/vol/external01/nativ/launch.txt"
 #endif
+/* (2026-12-05) the game this RPX was built for (build.sh's wiiu_title.h, from the pack: nativ-wiiu/tools/wiiu_game.py): its own
+ * nativ/<title>/launch.txt and nativ/<title>/override.txt, so one game's settings and test switches never reach another's */
+#if defined(__has_include)
+#if __has_include("wiiu_title.h")
+#include "wiiu_title.h"
+#endif
+#endif
+/* a card's override file: KEY=VALUE lines over what launch.txt set */
+static void read_overrides(const char *path) {
+	FILE *f = fopen(path, "r"); if (!f) return;
+	char line[1024];
+	while (fgets(line, sizeof line, f)) {
+		size_t l = strlen(line); while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = 0;
+		char *eq = strchr(line, '=');
+		if (!l || line[0] == '#' || !eq || eq == line) continue;
+		*eq = 0; setenv(line, eq + 1, 1); fprintf(stderr, "wiiu: override (%s) %s=%s\n", path, line, eq + 1);
+	}
+	fclose(f);
+}
 void plat_wiiu_startup(int *argc, char ***argv) {
 	WHBProcInit();
 	plat_wiiu_console_init();
@@ -202,6 +221,9 @@ void plat_wiiu_startup(int *argc, char ***argv) {
 	 * Homebrew Launcher, /vol/content has none and the card's is used */
 	FILE *f = fopen("fs:/vol/content/launch.txt", "r");
 	if (f) fprintf(stderr, "wiiu: launch.txt from the title's content\n");
+#ifdef NATIV_WIIU_TITLE
+	if (!f && (f = fopen("fs:/vol/external01/nativ/" NATIV_WIIU_TITLE "/launch.txt", "r"))) fprintf(stderr, "wiiu: launch.txt of %s\n", NATIV_WIIU_TITLE);
+#endif
 	if (!f) f = fopen(NATIV_WIIU_LAUNCH, "r");
 	if (!f) { log_open(); fprintf(stderr, "wiiu: no %s: nothing to run\n", NATIV_WIIU_LAUNCH); *argc = n; *argv = args; return; }
 	char line[1024];
@@ -216,15 +238,11 @@ void plat_wiiu_startup(int *argc, char ***argv) {
 	fclose(f);
 	/* (2026-12-02) the card's nativ/override.txt, KEY=VALUE lines only, applied over the title's launch.txt (inside a WUP, read-only): a test
 	 * setting needs no new install of 8 GB */
-	if ((f = fopen("fs:/vol/external01/nativ/override.txt", "r"))) {
-		while (fgets(line, sizeof line, f)) {
-			size_t l = strlen(line); while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ')) line[--l] = 0;
-			char *eq = strchr(line, '=');
-			if (!l || line[0] == '#' || !eq || eq == line) continue;
-			*eq = 0; setenv(line, eq + 1, 1); fprintf(stderr, "wiiu: override %s=%s\n", line, eq + 1);
-		}
-		fclose(f);
-	}
+	/* (2026-12-05) the card-wide one (the console's own: the log's address...), then the game's own (its test switches) */
+	read_overrides("fs:/vol/external01/nativ/override.txt");
+#ifdef NATIV_WIIU_TITLE
+	read_overrides("fs:/vol/external01/nativ/" NATIV_WIIU_TITLE "/override.txt");
+#endif
 	args[n] = 0; *argc = n; *argv = args;
 	{ extern void fsio_start(void); fsio_start(); }
 	log_open();
