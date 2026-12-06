@@ -8,7 +8,7 @@
 > [!NOTE]
 > This project, its Wii U port, optimizations, and documentation were developed with **AI assistance (Antigravity / Gemini)** alongside real-hardware testing and debugging.
 
-Port and optimization of **Project Nativ** (PS Vita ARMv7 → C static recompiler + HLE/GX2 runtime) running natively on **Nintendo Wii U** (real hardware with Aroma).
+Port and optimization of **It is based on [Project Nativ](https://github.com/TheLostPantheon/nativ) (PS Vita ARMv7 → C static recompiler + HLE/GX2 runtime) running natively on **Nintendo Wii U** (real hardware with Aroma).
 
 All optimizations were benchmarked and verified on real console hardware using **God of War II (`PCSF00438`)** as a stress-test target (one of the heaviest and least optimized games in the PS Vita library, emitting up to 850–950 draw calls and 140k+ triangles per frame).
 
