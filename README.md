@@ -193,20 +193,6 @@ sd:/nativ/<TITLE_ID>/recomp_wiiu/*.img       # game.img, libc.img, libgxm_es4.im
 sd:/nativ/<TITLE_ID>/app0/                   # decrypted game data
 ```
 
-Recommended `sd:/nativ/override.txt`:
-```ini
-NATIV_LOG_UDP=192.168.100.7
-NATIV_GX2_VFETCH=0
-NATIV_LOG=0
-NATIV_QUANTUM=0
-NATIV_FS_THREAD=1
-NATIV_FS_DIRECT=1
-RECOMP_CLOCK=fixed
-NATIV_FRAME_PACE=0
-RECOMP_CLOCK_IDLE=1
-NATIV_GX2_WIN_KB=1
-```
-
 After the initial SD copy, push updated `.rpx` builds wirelessly over FTP (Aroma FTPiiU):
 ```powershell
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 push --host 192.168.100.10
