@@ -19,7 +19,9 @@ IHOOKS = "0x8104f400:p4g_angle_guard"
 APP = "p4g"
 VARIANT = "asm"                                # recomp_wiiu_asm
 RECOMP_FLAGS = "--ppc-asm --abi-calls --abi-indirect"
-BUILD_ENV = "NATIV_SHADER_RPL=1 NATIV_GAME_OPT=-Os NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+# NATIV_HOT_O3: the two parts with the main thread's hottest functions in a 13.7 fps scene (the draw-list walker 0x812b1978: 25%),
+# 2026-12-07: about 1 fps more there
+BUILD_ENV = "NATIV_SHADER_RPL=1 NATIV_GAME_OPT=-Os NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 NATIV_HOT_O3=game_part6,game_part7"
 # what that run had (then from the card's override.txt, which every game read): kept here as the game's own
 # NATIV_GX2_FETCH_SYNC=1: framebuffer reads flushed from the colour cache (the broken menu text, 2026-12-05). WIN_KB=2: the default
 # NATIV_GX2_ARENA_MB=8 + NATIV_WIIU_HOST_MB=320: leave enough default-heap room for CafeGLSL shader compilation on New Game
