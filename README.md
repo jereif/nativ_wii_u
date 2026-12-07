@@ -204,6 +204,8 @@ python nativ-wiiu/tools/wiiu_game.py PCSF00438 push --host 192.168.100.10
 powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rpx nativ-wiiu\build\gow_lto.rpx -Host_ 192.168.100.10
 ```
 
+> **HOME button:** in God of War II tests the console often froze on HOME while the **FTPiiU** plugin was active, and stopped doing so with it disabled (tested in a single session; the cause is still unknown). Disable it from the plugin menu (**L + D-pad Down + −**) to play, and enable it again when you want to upload files.
+
 ### Step 4: Live UDP Logging (Optional)
 Run the listener on your PC (matching `NATIV_LOG_UDP` in `override.txt`) before launching the app on the Wii U:
 ```sh

@@ -2302,8 +2302,12 @@ static void fences_reclaim(int wait_one) {
 	memmove(fences, fences + k, sizeof(Fence) * (size_t)(nfence - k)); nfence -= k;
 	pthread_mutex_lock(&q_m); if (pos > a_tail) a_tail = pos; __atomic_store_n(&a_tail32, (uint32_t)a_tail, __ATOMIC_RELEASE); pthread_cond_broadcast(&space_cv); pthread_mutex_unlock(&q_m);
 }
+/* the screen came back from HOME (stubs.c's acquire callback, on this thread): the GPU no longer has the state set before,
+ * while st_ok still said it did -- the next draws went without it and the GPU stopped (God of War II, 2026-12-07) */
+volatile int gx2_screen_back;
 int gx2_backend_step(int ms) {
 	gx2_main_steps++; gx2_main_at = "step: fences";
+	if (gx2_screen_back) { gx2_screen_back = 0; bind_scene(); }
 	fences_reclaim(0);
 	gx2_main_at = "step: debug keys";
 	dbg_keys();

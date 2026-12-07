@@ -120,6 +120,8 @@ fi
 WRAP=""; for f in lock_acquire lock_try_acquire lock_release lock_close lock_acquire_recursive lock_try_acquire_recursive lock_release_recursive lock_close_recursive cond_signal cond_broadcast cond_close cond_wait cond_wait_recursive; do WRAP="$WRAP -Wl,--wrap=__syscall_$f"; done
 # the system's file calls, all made by one thread of ours off core 2 (fsio_wiiu.c)
 for f in ChangeDir ChangeMode CloseDir CloseFile FlushFile GetDeviceInfo GetFreeSpaceSize GetStat GetStatFile MakeDir OpenDir OpenFileEx ReadDir ReadFile Remove Rename RewindDir SetPosFile TruncateFile WriteFile; do WRAP="$WRAP -Wl,--wrap=FSA$f"; done
+# no drawing once the screen is handed to HOME (stubs.c)
+WRAP="$WRAP -Wl,--wrap=ProcUIDrawDoneRelease"
 SHADERLIBS="$SPVC_LIB $CAFE/lib/libcafeglsl.a"
 PACKOBJS=""; if [ -d "$OBJ/pack" ]; then PACKOBJS=$(echo "$OBJ"/pack/*.o); fi
 if [ "${NATIV_SHADER_RPL:-0}" = 1 ]; then

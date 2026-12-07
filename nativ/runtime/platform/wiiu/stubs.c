@@ -206,6 +206,23 @@ void wiiu_core_idle_line(void) {
 	fprintf(stderr, "\n");
 }
 void thr_add_ext(OSThread *t) { thr_add(t); }
+/* set once the screen is handed over to HOME, until it is back: WHBProcIsRunning can still return with ProcUIInForeground
+ * saying yes, and one more step of GPU work went out after ProcUIDrawDoneRelease */
+static volatile int home_away;
+static uint32_t home_acquire(void *unused) {
+	extern volatile int gx2_screen_back;
+	gx2_screen_back = 1;
+	home_away = 0;
+	fprintf(stderr, "wiiu: HOME: the screen is back\n");
+	return 0;
+}
+/* (build.sh --wrap: WHBProcIsRunning's last step of a release) */
+void __real_ProcUIDrawDoneRelease(void);
+void __wrap_ProcUIDrawDoneRelease(void) {
+	fprintf(stderr, "wiiu: HOME: handing the screen over\n");
+	__real_ProcUIDrawDoneRelease();
+	home_away = 1;
+}
 void window_run(void *(*fn)(void *), void *arg) {
 	game_fn = fn; game_arg = arg;
 	OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, crash_dsi);
@@ -215,6 +232,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 	wiiu_present_init();   /* (GX2 on this thread: present_wiiu.c) */
 	const char *g = getenv("RECOMP_GFX"); const int soft = g && !strcmp(g, "soft");   /* RECOMP_GFX=soft: the software renderer, as before the GX2 backend */
 	if (!soft) { extern void gx2_backend_init(void); gx2_backend_init(); }
+	ProcUIRegisterCallback(PROCUI_CALLBACK_ACQUIRE, home_acquire, 0, 150);
 	{ const char *e = getenv("NATIV_AUDIO_OFF"); if (!(e && *e == '1')) { extern void audio_wiiu_init(void); audio_wiiu_init(); } }   /* (AX on this thread, core 1: audio_wiiu.c) */
 	/* (the guest's main thread: the deepest recompiled frames; core 0 to itself, prio 12 above Render's 16 so Render only uses core 0 when main blocks) */
 	if (wiiu_thread_start_p(game_thread, 0, (getenv("RECOMP_MAIN_STACK_KB") ? (size_t)atoi(getenv("RECOMP_MAIN_STACK_KB")) : 8192u) << 10,
@@ -232,7 +250,7 @@ void window_run(void *(*fn)(void *), void *arg) {
 			/* HOME (or the system) took the console: ProcUI has released the foreground -- WHBGfx's buffers are gone and GX2 may not be
 			 * used until it comes back. The queue waits (the game thread stops at its next flip, two frames ahead); the log is put on
 			 * the card first, as the console may be turned off from there. Running the queue in the background froze the console */
-			if (!ProcUIInForeground()) {
+			if (!ProcUIInForeground() || home_away) {
 				if (fg) { fg = 0; fprintf(stderr, "wiiu: in the background (HOME): drawing paused\n"); plat_wiiu_log_flush(); }
 				plat_sleep_ns(16000000); continue;
 			}

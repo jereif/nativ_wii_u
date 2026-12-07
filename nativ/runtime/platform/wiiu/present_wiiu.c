@@ -168,7 +168,7 @@ void wiiu_present_target(const GX2Texture *t, uint32_t w, uint32_t h) {
 	WHBGfxBeginRenderTV(); draw_screen_tex(0, WHBGfxGetTVColourBuffer(), &view, w, h); draw_mark(0, WHBGfxGetTVColourBuffer(), w, h); WHBGfxFinishRenderTV();
 	WHBGfxBeginRenderDRC(); draw_screen_tex(1, WHBGfxGetDRCColourBuffer(), &view, w, h); draw_mark(1, WHBGfxGetDRCColourBuffer(), w, h); WHBGfxFinishRenderDRC();
 	if (sync) WHBGfxFinishRender();
-	else { GX2SwapScanBuffers(); GX2Flush(); static int on; if (!on) { GX2SetTVEnable(TRUE); GX2SetDRCEnable(TRUE); on = 1; } }
+	else { GX2SwapScanBuffers(); GX2Flush(); GX2SetTVEnable(TRUE); GX2SetDRCEnable(TRUE); }   /* (every frame, as WHBGfxFinishRender: once only left both screens black after HOME) */
 }
 
 /* one present (the main thread, its ~60 Hz loop): the latest frame, or the last one again if none came */
