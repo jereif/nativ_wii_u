@@ -169,16 +169,12 @@ NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py import <TITLE_ID>
 NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py analyze <TITLE_ID>
 NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py recompile <TITLE_ID>
 ```
-*(Or inspect/edit per-game settings in `nativ-wiiu/profiles/<TITLE_ID>.env` or the `[wiiu]` section of `pack.toml`.)*
+*(Per-game settings are in the `[wiiu]` section of `nativ/packs/<TITLE_ID>/pack.toml`.)*
 
 ### Step 2: Build the Wii U `.rpx` (and `nativ_shaders.rpl`)
-Using the per-game profile helper:
+Using the pack-driven Python tool (`wiiu_game.py`):
 ```sh
 export DEVKITPRO=/c/devkitPro/opt/devkitpro
-./nativ-wiiu/tools/build_game.sh PCSF00438   # or PCSE00120
-```
-Or using the pack-driven Python tool (`wiiu_game.py`):
-```sh
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 show
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
 ```
