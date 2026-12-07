@@ -1036,6 +1036,29 @@ void gfx_decode_texture_rgba8(const GfxTexture *t, uint8_t *out) {
 			memcpy(out + 4 * (y * w + x), pal[idx], 4);
 		}
 		fast = 1;
+	} else if (base == 0x90000000u || base == 0x91000000u) {   /* YUV420P2 / P3: fast integer decode for video frames */
+		const uint32_t st = (uint32_t)tex_stride(t);
+		const uint8_t *Y = G(t->data), *C = G(t->data + st * h);
+		const uint32_t cst = st / 2, plane = cst * ((h + 1) / 2);
+		const int uv_swap = !(sw & 1), full = sw >= 2;
+		const int ky = full ? 256 : 298, oy = full ? 0 : 16;
+		const int rv = full ? 359 : 409, gu = full ? 88 : 100, gv = full ? 183 : 208, bu = full ? 454 : 516;
+		for (uint32_t y = 0; y < h; y++) {
+			const uint8_t *yr = Y + (size_t)y * st, *cr = C + (size_t)(y >> 1) * (base == 0x91000000u ? cst : st);
+			uint8_t *dst = out + (size_t)y * w * 4;
+			for (uint32_t x = 0; x < w; x++) {
+				int a, b;
+				if (base == 0x91000000u) { a = cr[x >> 1]; b = cr[plane + (x >> 1)]; }
+				else { const uint32_t cx = x & ~1u; a = cr[cx]; b = cr[cx + 1]; }
+				int u = (uv_swap ? b : a) - 128, v = (uv_swap ? a : b) - 128, yy = ((int)yr[x] - oy) * ky;
+				int r = (yy + rv * v + 128) >> 8, g = (yy - gu * u - gv * v + 128) >> 8, bl = (yy + bu * u + 128) >> 8;
+				dst[4 * x + 0] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
+				dst[4 * x + 1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
+				dst[4 * x + 2] = (uint8_t)(bl < 0 ? 0 : bl > 255 ? 255 : bl);
+				dst[4 * x + 3] = 255;
+			}
+		}
+		fast = 1;
 	} else if (base == 0x0c000000u) {   /* U8U8U8U8: bytes c0 c1 c2 c3, R G B A by default; the SWIZZLE4 modes reorder them (-1: 1.0) */
 		static const int8_t m[8][4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 2, 1, 0}, {1, 2, 3, 0}, {0, 1, 2, -1}, {2, 1, 0, -1}, {3, 2, 1, -1}, {1, 2, 3, -1}};
 		for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) {

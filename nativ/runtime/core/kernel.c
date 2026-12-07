@@ -2067,11 +2067,13 @@ static void h_process_param(Cpu *c) { RET(process_param); }
 /* the SDK version the program was built with (SceLibKernel 9F793F84: libkernel's own copy of the
  * process parameters' +0xc, read at its start; 0 without valid ones) -- libgxm picks behaviour by it */
 static void h_sdk_version(Cpu *c) { RET(process_param && RD32(process_param + 4) == 0x32505350u && RD32(process_param + 8) ? RD32(process_param + 0xc) : 0); }
-/* (pid, buffer, size): the title id (RECOMP_TITLE, which vitarecomp sets) */
+/* (titleid, size) in SceLibKernel, or (pid, buffer, size) in kernel form: the title id (RECOMP_TITLE) */
 static void h_title_id(Cpu *c) {
 	const char *t = getenv("RECOMP_TITLE");
-	if (!A1 || !A2) { RET(0x80020001u); return; }
-	snprintf((char *)G(A1), A2, "%s", t ? t : "");
+	uint32_t buf = A0 >= 0x80000000u ? A0 : A1;
+	uint32_t sz = A0 >= 0x80000000u ? A1 : A2;
+	if (buf < 0x80000000u || !sz) { RET(0x80020001u); return; }
+	snprintf((char *)G(buf), sz, "%s", t ? t : "");
 	RET(0);
 }
 static void h_is_game_budget(Cpu *c) { RET(1); }   /* a game, not a system application */

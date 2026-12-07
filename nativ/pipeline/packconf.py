@@ -165,12 +165,13 @@ _REGIONS = {"PCSA": "US", "PCSE": "US", "PCSB": "EU", "PCSF": "EU", "PCSC": "JP"
 
 
 def table():
-    """the README's games table: every pack in packs/, its versions and FEATURES"""
+    """the README's games table: every pack in packs/ but the experimental ones, its versions and FEATURES"""
     import glob
     here = os.path.dirname(os.path.abspath(__file__))
     rows = []
     for path in sorted(glob.glob(os.path.join(here, "..", "packs", "*", "pack.toml"))):
         title = os.path.basename(os.path.dirname(path)); s = load(path, ""); _, versions, _ = read(path)
+        if s["TIER"] == "experimental": continue   # (the table is of the games that are supported)
         vs = []
         for name, x in versions.items():
             note = s["UPDATE_NOTE"].replace(f"Update {name} ", "") if x.get("status") == "recommended" and len(versions) > 1 else ""

@@ -22,17 +22,6 @@
 static const HleEntry none[] = {{0, 0}};
 const HleEntry *const hle_wiiu_none = none;
 #define EMPTY_TABLE(n) const HleEntry n[] = {{0, 0}};
-/* SceMp4: return error so games without a software MP4 decoder skip intro/cutscene movies cleanly instead of hanging on black */
-static void h_mp4_fail(Cpu *c) { c->r[0] = 0x80020001u; }
-const HleEntry hle_video[] = {
-	{"SceMp4_05474AF0", h_mp4_fail}, {"SceMp4_20A01112", h_mp4_fail}, {"SceMp4_30E49E4D", h_mp4_fail}, {"SceMp4_32A15788", h_mp4_fail},
-	{"SceMp4_40351E1A", h_mp4_fail}, {"SceMp4_40C64DC0", h_mp4_fail}, {"SceMp4_609E57AD", h_mp4_fail}, {"SceMp4_6B69F900", h_mp4_fail},
-	{"SceMp4_7B4832FE", h_mp4_fail}, {"SceMp4_8BE0E3D3", h_mp4_fail}, {"SceMp4_920623C8", h_mp4_fail}, {"SceMp4_94E1305D", h_mp4_fail},
-	{"SceMp4_96676BA0", h_mp4_fail}, {"SceMp4_A7C09746", h_mp4_fail}, {"SceMp4_A870587F", h_mp4_fail}, {"SceMp4_CB91CEBC", h_mp4_fail},
-	{"SceMp4_D092A066", h_mp4_fail}, {"SceMp4_D2871F1C", h_mp4_fail}, {"SceMp4_EFE299C9", h_mp4_fail},
-	{0, 0},
-};
-EMPTY_TABLE(hle_audiodec)
 EMPTY_TABLE(hle_gesture) EMPTY_TABLE(hle_jpeg) EMPTY_TABLE(hle_camera) EMPTY_TABLE(hle_audioin)
 EMPTY_TABLE(hle_net) EMPTY_TABLE(hle_np) EMPTY_TABLE(hle_np_offline) EMPTY_TABLE(hle_http) EMPTY_TABLE(hle_ssl_local)
 

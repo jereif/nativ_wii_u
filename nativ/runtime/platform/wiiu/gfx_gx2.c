@@ -285,7 +285,7 @@ static void *arena_alloc(uint32_t n) {   /* (game thread) 256-aligned; waits for
 }
 
 /* ---------------------------------------------------------------- the command queue (game thread -> main thread) */
-enum { C_SCENE = 1, C_DRAW, C_END, C_PRESENT, C_DEPTHTEX, C_TEXCOPY };
+enum { C_SCENE = 1, C_DRAW, C_END, C_PRESENT, C_DEPTHTEX, C_TEXCOPY, C_TARGCOPY };
 typedef struct { GX2Surface src; GX2Surface *dst; } TexCopyRec;   /* (src by value: its image is handed back a few frames later) */   /* C_TEXCOPY: a BC texture's linear staging copy into its tiled surface, by the GPU */
 typedef struct { int type; void *p; uint64_t head; } Cmd;
 #define QN 16384
@@ -304,6 +304,7 @@ static void push(int type, void *p) {
 
 /* ---------------------------------------------------------------- render targets and depth buffers */
 typedef struct { uint32_t addr, w, h; GX2Texture tex; GX2ColorBuffer cb; int fresh; int drawn; } Target;   /* drawn: rendered to since its texture's caches were last invalidated */
+typedef struct { uint32_t addr, w, h; Target *t; void *img; GX2Texture tex; GX2ColorBuffer cb; int copy_tex; uint32_t copy_scene; } TargetAlias;
 typedef struct { uint32_t key, w, h; GX2DepthBuffer db; GX2Texture tex; uint32_t conv_scene; } Depth;   /* tex: its depth as a texture (R = depth, X8U24's reading), made from db when a draw samples it */
 #define NTARGETS 64
 static Target targets[NTARGETS]; static int ntargets;
@@ -372,6 +373,7 @@ static uint32_t tex_sig(const GfxTexture *t) {   /* 16 samples of 16 bytes over 
 	 * of a page and a new glyph can fall between them, the old picture staying on the GPU */
 	static int full = -1; if (full < 0) { const char *e = getenv("NATIV_GX2_TEX_FULL_PAL"); full = e && *e == '1'; fprintf(stderr, "gx2: paletted textures' change detection: %s\n", full ? "every byte (NATIV_GX2_TEX_FULL_PAL)" : "samples"); }
 	const uint32_t base = t->format & 0xff000000u;
+	if (base == 0x90000000u) return h ^ (uint32_t)frame_no;   /* video frame buffers update every frame: never skip on 16-sample collision */
 	if (full && (base == 0x94000000u || base == 0x95000000u || base == 0x00000000u)) {
 		uint32_t w = t->width, ht = t->height;
 		if (((t->u_mode >> 4) & 3) == 1) { uint32_t p = 1; while (p < w) p <<= 1; w = p; p = 1; while (p < ht) p <<= 1; ht = p; }
@@ -446,6 +448,68 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		DCFlushRange(s->image, s->imageSize);
 		e->gen++;
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)t->width * t->height;
+		return;
+	}
+	if (e->gen > 0 && e->tex.surface.format == GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8) {
+		if (!e->img[1]) { e->img[0] = s->image; e->img[1] = gpu_alloc(s->imageSize, s->alignment); e->img[2] = gpu_alloc(s->imageSize, s->alignment); }
+		if (e->img[1] && e->img[2]) { s->image = e->img[(e->gen + 1u) % 3u]; GX2InitTextureRegs(&e->tex); }
+	}
+	if ((t->format & 0xff000000u) == 0x90000000u && s->tileMode == GX2_TILE_MODE_LINEAR_ALIGNED) {
+		const uint32_t w = t->width ? t->width : 1, h = t->height ? t->height : 1;
+		const uint32_t st = (t->format & 0xfffu) ? (t->format & 0xfffu) : ((w + 7u) & ~7u);
+		const uint32_t sw = (t->format >> 12) & 7u;
+		const uint8_t *Y = G(t->data), *C = G(t->data + st * h);
+		const int uv_swap = !(sw & 1u), full = sw >= 2u;
+		static int lut_init;
+		static int32_t ly[2][256], lrv[2][256], lgu[2][256], lgv[2][256], lbu[2][256];
+		if (!lut_init) {
+			for (int m = 0; m < 2; m++) {
+				int ky = m ? 256 : 298, oy = m ? 0 : 16;
+				int rv = m ? 359 : 409, gu = m ? 88 : 100, gv = m ? 183 : 208, bu = m ? 454 : 516;
+				for (int i = 0; i < 256; i++) {
+					ly[m][i] = (i - oy) * ky + 128;
+					lrv[m][i] = rv * (i - 128);
+					lgu[m][i] = gu * (i - 128);
+					lgv[m][i] = gv * (i - 128);
+					lbu[m][i] = bu * (i - 128);
+				}
+			}
+			lut_init = 1;
+		}
+		const int32_t *py = ly[full], *prv = lrv[full], *pgu = lgu[full], *pgv = lgv[full], *pbu = lbu[full];
+		for (uint32_t y = 0; y < h; y++) {
+			const uint8_t *yr = Y + (size_t)y * st, *cr = C + (size_t)(y >> 1) * st;
+			uint32_t *dst = (uint32_t *)((uint8_t *)s->image + (size_t)y * s->pitch * 4u);
+			uint32_t x = 0;
+			for (; x + 1 < w; x += 2) {
+				uint8_t a = cr[x], b = cr[x + 1];
+				uint8_t u = uv_swap ? b : a, v = uv_swap ? a : b;
+				int32_t crv = prv[v], cguv = pgu[u] + pgv[v], cbu = pbu[u];
+				int32_t y0 = py[yr[x]];
+				int32_t r0 = (y0 + crv) >> 8, g0 = (y0 - cguv) >> 8, b0 = (y0 + cbu) >> 8;
+				if ((uint32_t)(r0 | g0 | b0) > 255u) {
+					r0 = r0 < 0 ? 0 : r0 > 255 ? 255 : r0; g0 = g0 < 0 ? 0 : g0 > 255 ? 255 : g0; b0 = b0 < 0 ? 0 : b0 > 255 ? 255 : b0;
+				}
+				dst[x] = ((uint32_t)r0 << 24) | ((uint32_t)g0 << 16) | ((uint32_t)b0 << 8) | 0xffu;
+				int32_t y1 = py[yr[x + 1]];
+				int32_t r1 = (y1 + crv) >> 8, g1 = (y1 - cguv) >> 8, b1 = (y1 + cbu) >> 8;
+				if ((uint32_t)(r1 | g1 | b1) > 255u) {
+					r1 = r1 < 0 ? 0 : r1 > 255 ? 255 : r1; g1 = g1 < 0 ? 0 : g1 > 255 ? 255 : g1; b1 = b1 < 0 ? 0 : b1 > 255 ? 255 : b1;
+				}
+				dst[x + 1] = ((uint32_t)r1 << 24) | ((uint32_t)g1 << 16) | ((uint32_t)b1 << 8) | 0xffu;
+			}
+			if (x < w) {
+				uint8_t a = cr[x & ~1u], b = cr[(x & ~1u) + 1];
+				uint8_t u = uv_swap ? b : a, v = uv_swap ? a : b;
+				int32_t yy = py[yr[x]];
+				int32_t r = (yy + prv[v]) >> 8, g = (yy - pgu[u] - pgv[v]) >> 8, bl = (yy + pbu[u]) >> 8;
+				r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; bl = bl < 0 ? 0 : bl > 255 ? 255 : bl;
+				dst[x] = ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)bl << 8) | 0xffu;
+			}
+		}
+		DCFlushRange(s->image, s->imageSize);
+		e->gen++;
+		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)w * h * 4;
 		return;
 	}
 	uint8_t *buf = (uint8_t *)malloc((size_t)t->width * t->height * 4);
@@ -1035,17 +1099,42 @@ static GX2Texture *bind_tex(const GfxTexture *t, Tex **e, uint32_t *gamma) {   /
 	 * GPU never writes (it read as garbage: the bloom added it over the whole frame, a white screen, 2026-11-30) */
 	for (int i = 0; i < ntargets; i++) if (targets[i].addr == t->data && targets[i].tex.surface.image) {
 		Target *tg = &targets[i];
-		static struct { uint32_t addr, w, h; Target *t; void *img; GX2Texture tex; } al[32]; static int nal;
-		for (int k = 0; k < nal; k++) if (al[k].addr == t->data && al[k].w == t->width && al[k].h == t->height && al[k].t == tg && al[k].img == tg->tex.surface.image) return &al[k].tex;
-		if (t->width > tg->tex.surface.pitch || getenv("NATIV_GX2_NO_TALIAS")) {
+		static TargetAlias al[32]; static int nal;
+		for (int k = 0; k < nal; k++) if (al[k].addr == t->data && al[k].w == t->width && al[k].h == t->height && al[k].t == tg && al[k].img == tg->tex.surface.image) {
+			if (al[k].copy_tex && al[k].copy_scene != scene_serial) { al[k].copy_scene = scene_serial; push(C_TARGCOPY, &al[k]); }
+			return &al[k].tex;
+		}
+		if (getenv("NATIV_GX2_NO_TALIAS")) {
 			note_once("talias", t->data ^ t->width ^ (t->height << 16), "texture %#x fmt %#x %ux%u over target %ux%u (pitch %u): left to guest memory", t->data, t->format, t->width, t->height, tg->w, tg->h, tg->tex.surface.pitch);
 			break;
 		}
 		int k = nal < 32 ? nal++ : (int)(t->data % 32u);
 		al[k].addr = t->data; al[k].w = t->width; al[k].h = t->height; al[k].t = tg; al[k].img = tg->tex.surface.image;
-		al[k].tex = tg->tex; al[k].tex.surface.width = t->width; al[k].tex.surface.height = t->height;
-		GX2InitTextureRegs(&al[k].tex);
-		note_once("talias", t->data ^ t->width ^ (t->height << 16), "texture %#x fmt %#x %ux%u read from target %ux%u (pitch %u)", t->data, t->format, t->width, t->height, tg->w, tg->h, tg->tex.surface.pitch);
+		if (t->width <= tg->tex.surface.pitch && t->height <= tg->h) {
+			al[k].tex = tg->tex; al[k].tex.surface.width = t->width; al[k].tex.surface.height = t->height;
+			al[k].copy_tex = 0;
+			GX2InitTextureRegs(&al[k].tex);
+			note_once("talias", t->data ^ t->width ^ (t->height << 16), "texture %#x fmt %#x %ux%u read from target %ux%u (pitch %u)", t->data, t->format, t->width, t->height, tg->w, tg->h, tg->tex.surface.pitch);
+		} else {
+			memset(&al[k].tex, 0, sizeof al[k].tex);
+			GX2Surface *s = &al[k].tex.surface;
+			s->dim = GX2_SURFACE_DIM_TEXTURE_2D; s->width = t->width; s->height = t->height; s->depth = 1; s->mipLevels = 1;
+			s->format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8; s->aa = GX2_AA_MODE1X;
+			s->use = GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER; s->tileMode = GX2_TILE_MODE_DEFAULT;
+			GX2CalcSurfaceSizeAndAlignment(s);
+			s->image = gpu_alloc(s->imageSize, s->alignment);
+			if (!s->image) { al[k].addr = 0; break; }
+			memset(s->image, 0, s->imageSize); DCFlushRange(s->image, s->imageSize);
+			al[k].tex.viewNumMips = 1; al[k].tex.viewNumSlices = 1;
+			al[k].tex.compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_G, GX2_SQ_SEL_B, GX2_SQ_SEL_A);
+			GX2InitTextureRegs(&al[k].tex);
+			memset(&al[k].cb, 0, sizeof al[k].cb);
+			al[k].cb.surface = *s; al[k].cb.viewNumSlices = 1;
+			GX2InitColorBufferRegs(&al[k].cb);
+			al[k].copy_tex = 1; al[k].copy_scene = scene_serial;
+			push(C_TARGCOPY, &al[k]);
+			note_once("talias", t->data ^ t->width ^ (t->height << 16), "texture %#x fmt %#x %ux%u copied from target %ux%u (pitch %u)", t->data, t->format, t->width, t->height, tg->w, tg->h, tg->tex.surface.pitch);
+		}
 		return &al[k].tex;
 	}
 	if (trace_on()) for (int i = 0; i < ntargets; i++) { const Target *tg = &targets[i];
@@ -2227,7 +2316,7 @@ int gx2_backend_step(int ms) {
 		if (q_r != qw) {
 			/* lock-free fast path (single consumer: only the main thread moves q_r) */
 			c = q[q_r % QN]; __atomic_store_n(&q_r, q_r + 1, __ATOMIC_RELEASE);
-			gx2_main_at = c.type == C_DRAW ? "draw" : c.type == C_SCENE ? "scene" : c.type == C_PRESENT ? "present" : c.type == C_END ? "scene end" : "depth texture";
+			gx2_main_at = c.type == C_DRAW ? "draw" : c.type == C_SCENE ? "scene" : c.type == C_PRESENT ? "present" : c.type == C_END ? "scene end" : c.type == C_TARGCOPY ? "target copy" : "depth texture";
 			inv_snap = q[(qw - 1) % QN].head;
 			if (__builtin_expect(__atomic_load_n(&space_waiters, __ATOMIC_RELAXED) != 0, 0)) {
 				pthread_mutex_lock(&q_m); if (space_waiters) pthread_cond_broadcast(&space_cv); pthread_mutex_unlock(&q_m);
@@ -2254,7 +2343,7 @@ int gx2_backend_step(int ms) {
 				return 0;
 			}
 			c = q[q_r % QN]; __atomic_store_n(&q_r, q_r + 1, __ATOMIC_RELEASE);
-			gx2_main_at = c.type == C_DRAW ? "draw" : c.type == C_SCENE ? "scene" : c.type == C_PRESENT ? "present" : c.type == C_END ? "scene end" : "depth texture";
+			gx2_main_at = c.type == C_DRAW ? "draw" : c.type == C_SCENE ? "scene" : c.type == C_PRESENT ? "present" : c.type == C_END ? "scene end" : c.type == C_TARGCOPY ? "target copy" : "depth texture";
 			inv_snap = q[(__atomic_load_n(&q_w, __ATOMIC_ACQUIRE) - 1) % QN].head;
 			if (space_waiters) pthread_cond_broadcast(&space_cv);
 			pthread_mutex_unlock(&q_m);
@@ -2277,6 +2366,60 @@ int gx2_backend_step(int ms) {
 			GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, cr->dst->image, cr->dst->imageSize);
 			{ static int sync = -1; if (sync < 0) sync = getenv("NATIV_GX2_BC_SYNC") != 0; if (sync) GX2DrawDone(); }   /* (diagnosis: the copy finished before anything samples it) */
 			bind_scene();   /* (the copy leaves state of its own) */
+			break; }
+		case C_TARGCOPY: { TargetAlias *a = (TargetAlias *)c.p;
+			static int tc_init; static GX2VertexShader *tc_vs; static GX2PixelShader *tc_ps; static GX2FetchShader tc_fs; static GX2Sampler tc_smp;
+			if (!tc_init) {
+				tc_init = 1;
+				if (!cafe_up) { InitGLSLCompiler(); cafe_up = 1; }
+				const char *vs_src =
+					"#version 450\n"
+					"layout(location = 0) out vec2 uv;\n"
+					"void main() {\n"
+					"  vec2 p = vec2((gl_VertexID == 1) ? 2.0 : 0.0, (gl_VertexID == 2) ? 2.0 : 0.0);\n"
+					"  uv = p; gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);\n"
+					"}\n";
+				const char *ps_src =
+					"#version 450\n"
+					"layout(binding = 0) uniform sampler2D NS0;\n"
+					"layout(location = 0) in vec2 uv;\n"
+					"layout(location = 0) out vec4 o0;\n"
+					"void main() { o0 = texture(NS0, uv); }\n";
+				char info[512];
+				CompileVertexShader(vs_src, GLSL_COMPILE_BLOCK, &tc_vs, info, sizeof info, GLSL_COMPILER_FLAG_NONE);
+				CompilePixelShader(ps_src, GLSL_COMPILE_BLOCK, &tc_ps, info, sizeof info, GLSL_COMPILER_FLAG_NONE);
+				tc_fs.size = GX2CalcFetchShaderSizeEx(0, GX2_FETCH_SHADER_TESSELLATION_NONE, GX2_TESSELLATION_MODE_DISCRETE);
+				tc_fs.program = gpu_alloc(tc_fs.size, GX2_SHADER_PROGRAM_ALIGNMENT);
+				if (tc_vs && tc_ps && tc_fs.program) {
+					GX2InitFetchShaderEx(&tc_fs, (uint8_t *)tc_fs.program, 0, 0, GX2_FETCH_SHADER_TESSELLATION_NONE, GX2_TESSELLATION_MODE_DISCRETE);
+					GX2Invalidate(GX2_INVALIDATE_MODE_SHADER, tc_vs->program, tc_vs->size);
+					GX2Invalidate(GX2_INVALIDATE_MODE_SHADER, tc_ps->program, tc_ps->size);
+					GX2Invalidate(GX2_INVALIDATE_MODE_SHADER, tc_fs.program, tc_fs.size);
+				}
+				GX2InitSampler(&tc_smp, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_POINT);
+			}
+			if (tc_vs && tc_ps && tc_fs.program) {
+				GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, a->t->cb.surface.image, a->t->cb.surface.imageSize);
+				GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, a->t->tex.surface.image, a->t->tex.surface.imageSize);
+				GX2SetContextState(ctx);
+				GX2SetColorBuffer(&a->cb, GX2_RENDER_TARGET_0);
+				GX2SetViewport(0, 0, (float)a->t->w, (float)a->t->h, 0.0f, 1.0f);
+				GX2SetScissor(0, 0, a->t->w, a->t->h);
+				GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+				GX2SetColorControl(GX2_LOGIC_OP_COPY, 0, FALSE, TRUE);
+				GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
+				GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, 0, 0, 0, 0, 0, 0, 0);
+				GX2SetShaderMode(GX2_SHADER_MODE_UNIFORM_BLOCK);
+				GX2SetFetchShader(&tc_fs);
+				GX2SetVertexShader(tc_vs);
+				GX2SetPixelShader(tc_ps);
+				GX2SetPixelTexture(&a->t->tex, 0);
+				GX2SetPixelSampler(&tc_smp, 0);
+				GX2DrawEx(GX2_PRIMITIVE_MODE_TRIANGLES, 3, 0, 1);
+				GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, a->cb.surface.image, a->cb.surface.imageSize);
+				GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, a->tex.surface.image, a->tex.surface.imageSize);
+			}
+			bind_scene();
 			break; }
 		case C_PRESENT: {
 			PresentRec *r = (PresentRec *)c.p;

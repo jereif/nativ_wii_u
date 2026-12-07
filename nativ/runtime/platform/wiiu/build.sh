@@ -69,6 +69,8 @@ compile() {   # flags src obj
 	compile "$RTFLAGS" "$RT/gfx/display.c" "$OBJ/rt/display.o"
 	compile "$RTFLAGS" "$RT/gfx/gpu.c" "$OBJ/rt/gpu.o"
 	compile "$RTFLAGS" "$RT/gfx/gxm_sony.c" "$OBJ/rt/gxm_sony.o"
+	compile "$RTFLAGS" "$RT/media/video.c" "$OBJ/rt/video.o"
+	compile "$RTFLAGS" "$RT/audio/audiodec.c" "$OBJ/rt/audiodec.o"
 	compile "$RTFLAGS" "$RT/platform/wiiu/gfx_gpu_stub.c" "$OBJ/rt/gfx_gpu_stub.o"
 	compile "$RTFLAGS -O3" "$RT/platform/wiiu/gfx_gx2.c" "$OBJ/rt/gfx_gx2.o"   # (-O3: the graphics worker, the busiest thread)
 	# (2026-12-05) NATIV_SHADER_RPL=1: SPIRV-Cross and CafeGLSL in nativ_shaders.rpl (the RPX's code must stay under 32 MiB)
@@ -88,7 +90,16 @@ compile() {   # flags src obj
 	if [ ! -f "$OBJ/rt/ppc_trampoline.o" ] || [ "$RT/platform/wiiu/ppc_trampoline.S" -nt "$OBJ/rt/ppc_trampoline.o" ]; then echo "$CC $ARCH -c $RT/platform/wiiu/ppc_trampoline.S -o $OBJ/rt/ppc_trampoline.o"; fi
 	compile "$RTFLAGS $FASTF" "$RT/audio/ngs.c" "$OBJ/rt/ngs.o"
 	mkdir -p "$OBJ/at9"; for s in "$ROOT"/third_party/libatrac9/*.c; do compile "$COMMON -w $FASTF" "$s" "$OBJ/at9/$(basename "${s%.c}").o"; done
+	mkdir -p "$OBJ/faad2"; for s in "$ROOT"/third_party/libfaad2/*.c; do compile "$COMMON -w $FASTF -I$ROOT/third_party/libfaad2" "$s" "$OBJ/faad2/$(basename "${s%.c}").o"; done
 	for s in adler32 crc32 inffast inflate inftrees zutil uncompr; do compile "$COMMON -w" "$ROOT/toolchain/zlib-src/$s.c" "$OBJ/zlib/$s.o"; done
+	# the game's own host code (packs/<title>/*.c: the hooks its pack's HOOKS / IHOOKS place)
+	rm -rf "$OBJ/pack"
+	if [ -n "${NATIV_WIIU_TITLE:-}" ]; then
+		for s in "$ROOT/packs/$NATIV_WIIU_TITLE"/*.c; do
+			[ -f "$s" ] || continue
+			mkdir -p "$OBJ/pack"; compile "$RTFLAGS" "$s" "$OBJ/pack/$(basename "${s%.c}").o"
+		done
+	fi
 	for s in "$RECOMP"/game*.c "$RECOMP"/mod_*.c; do
 		bn=$(basename "${s%.c}"); gf="$GAMEFLAGS"
 		case " ${NATIV_HOT_O3:-} " in *" $bn "*) gf="$GAMEFLAGS -O3" ;; esac
@@ -110,6 +121,7 @@ WRAP=""; for f in lock_acquire lock_try_acquire lock_release lock_close lock_acq
 # the system's file calls, all made by one thread of ours off core 2 (fsio_wiiu.c)
 for f in ChangeDir ChangeMode CloseDir CloseFile FlushFile GetDeviceInfo GetFreeSpaceSize GetStat GetStatFile MakeDir OpenDir OpenFileEx ReadDir ReadFile Remove Rename RewindDir SetPosFile TruncateFile WriteFile; do WRAP="$WRAP -Wl,--wrap=FSA$f"; done
 SHADERLIBS="$SPVC_LIB $CAFE/lib/libcafeglsl.a"
+PACKOBJS=""; if [ -d "$OBJ/pack" ]; then PACKOBJS=$(echo "$OBJ"/pack/*.o); fi
 if [ "${NATIV_SHADER_RPL:-0}" = 1 ]; then
 	SHADERLIBS=""
 	# nativ_shaders.rpl, beside the RPX (shaders_rpl.c): wut's RPL entry, its exports from shaders_exports.def
@@ -120,6 +132,6 @@ if [ "${NATIV_SHADER_RPL:-0}" = 1 ]; then
 	"$ELF2RPL" --rpl "${RPL%.rpl}.elf" "$RPL"
 	echo "built $RPL"
 fi
-"$CXX" $ARCH $LTOL $WRAP -specs="$DEVKITPRO/wut/share/wut.specs" "$OBJ"/rt/*.o "$OBJ"/zlib/*.o "$OBJ"/at9/*.o "$OBJ"/game/*.o $SHADERLIBS -L"$DKP_POSIX/wut/lib" -lwut -lstdc++ -lm -o "${OUT%.rpx}.elf"
+"$CXX" $ARCH $LTOL $WRAP -specs="$DEVKITPRO/wut/share/wut.specs" "$OBJ"/rt/*.o "$OBJ"/zlib/*.o "$OBJ"/at9/*.o "$OBJ"/faad2/*.o "$OBJ"/game/*.o $PACKOBJS $SHADERLIBS -L"$DKP_POSIX/wut/lib" -lwut -lstdc++ -lm -o "${OUT%.rpx}.elf"
 "$ELF2RPL" "${OUT%.rpx}.elf" "$OUT"
 echo "built $OUT"

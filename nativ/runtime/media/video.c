@@ -25,6 +25,10 @@
 #ifdef RECOMP_AVCODEC
 #include <libavcodec/avcodec.h>
 #include <libavutil/frame.h>
+#elif defined(__WIIU__)
+#include <coreinit/cache.h>
+#include <coreinit/memdefaultheap.h>
+#include <h264/decode.h>
 #endif
 
 #define SCE_KERNEL_ERROR_ERROR 0x80020001u
@@ -75,17 +79,20 @@ static void h_ce_close(Cpu *c) {
 
 /* ---- the library: nothing to set up on the host; its working memory is the caller's to have allocated */
 static void h_videodec_init(Cpu *c) {
-#ifdef RECOMP_AVCODEC
-	RET(A0 == SCE_VIDEODEC_TYPE_HW_AVCDEC ? 0 : SCE_AVCDEC_ERROR_INVALID_TYPE);
+#if defined(RECOMP_AVCODEC) || defined(__WIIU__)
+	uint32_t r = A0 == SCE_VIDEODEC_TYPE_HW_AVCDEC ? 0 : SCE_AVCDEC_ERROR_INVALID_TYPE;
+	if (video_log()) fprintf(stderr, "video: videodec_init(%#x) -> %#x\n", A0, r);
+	RET(r);
 #else
 	RET(SCE_VIDEODEC_ERROR_INITIALIZE);
 #endif
 }
 static void h_videodec_term(Cpu *c) { RET(0); }
 static void h_videodec_query_mem(Cpu *c) {   /* (codec, const SceVideodecQueryInitInfo *, uint32_t *memSize) */
-#ifdef RECOMP_AVCODEC
+#if defined(RECOMP_AVCODEC) || defined(__WIIU__)
 	if (A0 != SCE_VIDEODEC_TYPE_HW_AVCDEC) { RET(SCE_AVCDEC_ERROR_INVALID_TYPE); return; }
 	if (A2) WR32(A2, 0x80000);
+	if (video_log()) fprintf(stderr, "video: videodec_query_mem(%#x) -> 0x80000\n", A0);
 	RET(0);
 #else
 	RET(SCE_VIDEODEC_ERROR_INITIALIZE);
@@ -96,19 +103,44 @@ static void h_avcdec_query_mem(Cpu *c) {   /* (codec, const SceAvcdecQueryDecode
 	if (A0 != SCE_VIDEODEC_TYPE_HW_AVCDEC) { RET(SCE_AVCDEC_ERROR_INVALID_TYPE); return; }
 	if (!q || !info) { RET(SCE_AVCDEC_ERROR_INVALID_POINTER); return; }
 	uint32_t w = RD32(q), h = RD32(q + 4), refs = RD32(q + 8);
-	if (!w || !h || w > 1920 || h > 1088 || refs > 16) { RET(SCE_AVCDEC_ERROR_INVALID_PARAM); return; }
+	if (!w || !h || w > 1920 || h > 1088 || refs > 16) {
+		if (video_log()) fprintf(stderr, "video: avcdec_query_mem invalid %ux%u refs %u\n", w, h, refs);
+		RET(SCE_AVCDEC_ERROR_INVALID_PARAM); return;
+	}
 	uint32_t frame = ((w + 15) & ~15u) * ((h + 15) & ~15u) * 3 / 2;
 	/* a frame per reference frame, 256 KiB aligned (Vita3K's figure). The host decoder keeps its own memory, so
 	 * this only has to fit: Uncharted sizes its codec-engine block as this + the library's + 1 MiB of slack and
 	 * then takes the two at 256 KiB and 1 MiB alignment -- a larger figure failed the second allocation */
-	WR32(info, (frame * (refs ? refs : 1) + 0x3ffffu) & ~0x3ffffu);
+	uint32_t sz = (frame * (refs ? refs : 1) + 0x3ffffu) & ~0x3ffffu;
+	WR32(info, sz);
+	if (video_log()) fprintf(stderr, "video: avcdec_query_mem %ux%u refs %u -> %#x\n", w, h, refs, sz);
 	RET(0);
 }
 
+#if defined(RECOMP_AVCODEC) || defined(__WIIU__)
 #ifdef RECOMP_AVCODEC
+#define DEC_PAD AV_INPUT_BUFFER_PADDING_SIZE
+#else
+#define DEC_PAD 64
+#endif
 typedef struct {
+#ifdef RECOMP_AVCODEC
 	AVCodecContext *ctx; AVPacket *pkt; AVFrame *frm;
-	uint8_t *buf; size_t cap;     /* the access unit, in Annex B with libavcodec's padding */
+#else
+	void *h264_mem, *frame_buf, *self;
+	uint32_t frame_buf_sz;
+	struct {
+		uint8_t *nv12;
+		size_t cap;
+		int w, h;
+		uint64_t pts;
+		uint32_t fr_den, fr_num;
+		uint8_t has_fr, sar_idc, primaries, trc, matrix, full_range;
+		uint16_t sar_w, sar_h;
+	} ring[8];
+	int q_head, q_count;
+#endif
+	uint8_t *buf; size_t cap;     /* the access unit, in Annex B with decoder padding */
 	int used, draining, eof;
 	uint64_t aus, pics;
 	pthread_mutex_t mx;
@@ -124,7 +156,7 @@ static Dec *dec_of(uint32_t ctrl) {   /* SceAvcdecCtrl.handle: index + 0x100 */
 /* the access unit into Annex B: as given when it already has start codes, else (an MP4 sample: 4-byte
  * big-endian NAL lengths) each length replaced by a start code */
 static int au_annexb(Dec *d, const uint8_t *p, uint32_t n) {
-	size_t need = (size_t)n * 2 + 64 + AV_INPUT_BUFFER_PADDING_SIZE;
+	size_t need = (size_t)n * 2 + 64 + DEC_PAD;
 	if (d->cap < need) { free(d->buf); d->buf = malloc(need); d->cap = d->buf ? need : 0; if (!d->buf) return -1; }
 	size_t w = 0;
 	if (n >= 4 && ((p[0] == 0 && p[1] == 0 && p[2] == 1) || (p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 1))) { memcpy(d->buf, p, n); w = n; }
@@ -137,11 +169,13 @@ static int au_annexb(Dec *d, const uint8_t *p, uint32_t n) {
 			memcpy(d->buf + w, sc, 4); memcpy(d->buf + w + 4, p + o, len); w += 4 + len; o += len;
 		}
 	}
-	memset(d->buf + w, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+	memset(d->buf + w, 0, DEC_PAD);
 	return (int)w;
 }
 
 static inline uint8_t clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
+#endif
+#ifdef RECOMP_AVCODEC
 /* a decoded picture into the caller's SceAvcdecPicture (size, SceAvcdecFrame at +4, SceAvcdecInfo at +0x44) */
 static void put_picture(Dec *d, uint32_t pic, const AVFrame *f) {
 	uint32_t type = RD32(pic + 4), pitch = RD32(pic + 8), bufh = RD32(pic + 0x10), p0 = RD32(pic + 0x3c), p1 = RD32(pic + 0x40);
@@ -208,6 +242,144 @@ static uint32_t take_pictures(Dec *d, uint32_t arr) {
 	WR32(arr, n);
 	return n;
 }
+#elif defined(__WIIU__)
+static void *wiiu_alloc_seg_mem(uint32_t size) {
+	void *bad[4] = {0, 0, 0, 0};
+	void *good = 0;
+	for (int i = 0; i < 4; i++) {
+		void *p = MEMAllocFromDefaultHeapEx(size, 0x1000);
+		if (!p) break;
+		if (H264DECCheckMemSegmentation(p, size) == H264_ERROR_OK) { good = p; break; }
+		bad[i] = p;
+	}
+	for (int i = 0; i < 4; i++) if (bad[i]) MEMFreeToDefaultHeap(bad[i]);
+	return good;
+}
+static void wiiu_on_output(H264DecodeOutput *out) {
+	if (!out || out->frameCount <= 0 || !out->decodeResults) return;
+	Dec *d = 0;
+	for (int i = 0; i < 8; i++) {
+		if (decs[i].used && (out->userMemory == &decs[i] || out->userMemory == &decs[i].self)) { d = &decs[i]; break; }
+	}
+	if (!d) return;
+	for (int i = 0; i < out->frameCount; i++) {
+		H264DecodeResult *r = out->decodeResults[i];
+		if (!r || !r->framebuffer || r->width <= 0 || r->height <= 0 || r->nextLine < r->width) continue;
+		if (d->q_count >= 8) {
+			d->q_head = (d->q_head + 1) & 7;
+			d->q_count--;
+		}
+		int w = r->width, h = r->height, ah = (h + 15) & ~15;
+		size_t inv_sz = (size_t)r->nextLine * (size_t)(ah + ah / 2);
+		DCInvalidateRange(r->framebuffer, inv_sz);
+		int slot = (d->q_head + d->q_count) & 7;
+		size_t need = (size_t)w * (size_t)(h + h / 2);
+		if (d->ring[slot].cap < need) {
+			free(d->ring[slot].nv12);
+			d->ring[slot].nv12 = malloc(need);
+			d->ring[slot].cap = d->ring[slot].nv12 ? need : 0;
+		}
+		uint8_t *nv12 = d->ring[slot].nv12;
+		if (!nv12) continue;
+		const uint8_t *src = (const uint8_t *)r->framebuffer;
+		for (int y = 0; y < h; y++) memcpy(nv12 + (size_t)y * (size_t)w, src + (size_t)y * (size_t)r->nextLine, (size_t)w);
+		const uint8_t *src_uv = src + (size_t)r->nextLine * (size_t)ah;
+		uint8_t *dst_uv = nv12 + (size_t)w * (size_t)h;
+		for (int y = 0; y < h / 2; y++) memcpy(dst_uv + (size_t)y * (size_t)w, src_uv + (size_t)y * (size_t)r->nextLine, (size_t)w);
+		d->ring[slot].nv12 = nv12;
+		d->ring[slot].w = w;
+		d->ring[slot].h = h;
+		d->ring[slot].pts = r->timestamp < 0.0 ? ~0ull : (uint64_t)r->timestamp;
+		if (r->vui_parameters_present_flag && r->vui_parameters) {
+			H264DecodedVuiParameters *v = r->vui_parameters;
+			d->ring[slot].has_fr = v->timing_info_present_flag && v->num_units_in_tick && v->time_scale;
+			d->ring[slot].fr_den = v->num_units_in_tick;
+			d->ring[slot].fr_num = v->time_scale;
+			d->ring[slot].sar_idc = v->aspect_ratio_info_present_flag ? v->aspect_ratio_idc : 0;
+			d->ring[slot].sar_w = (uint16_t)v->sar_width;
+			d->ring[slot].sar_h = (uint16_t)v->sar_height;
+			d->ring[slot].primaries = v->colour_description_present_flag ? v->colour_primaries : 2;
+			d->ring[slot].trc = v->colour_description_present_flag ? v->transfer_characteristics : 2;
+			d->ring[slot].matrix = v->colour_description_present_flag ? v->matrix_coefficients : 6;
+			d->ring[slot].full_range = v->video_signal_type_present_flag ? v->video_full_range_flag : 0;
+		} else {
+			d->ring[slot].has_fr = 0;
+			d->ring[slot].fr_den = d->ring[slot].fr_num = 0;
+			d->ring[slot].sar_idc = 0;
+			d->ring[slot].sar_w = d->ring[slot].sar_h = 0;
+			d->ring[slot].primaries = 2; d->ring[slot].trc = 2; d->ring[slot].matrix = 6; d->ring[slot].full_range = 0;
+		}
+		d->q_count++;
+	}
+}
+static void wiiu_put_picture(uint32_t pic, const Dec *d, int slot) {
+	const uint8_t *nv12 = d->ring[slot].nv12;
+	int fw = d->ring[slot].w, fh = d->ring[slot].h;
+	uint32_t type = RD32(pic + 4), pitch = RD32(pic + 8), bufh = RD32(pic + 0x10), p0 = RD32(pic + 0x3c), p1 = RD32(pic + 0x40);
+	int w = fw, h = fh;
+	if (!pitch) pitch = (uint32_t)w;
+	if (!bufh) bufh = (uint32_t)h;
+	if ((uint32_t)w > pitch) w = (int)pitch;
+	if ((uint32_t)h > bufh) h = (int)bufh;
+	const uint8_t *Y = nv12, *UV = nv12 + (size_t)fw * (size_t)fh;
+	static int pic_log;
+	if (video_log() && pic_log < 5) {
+		pic_log++;
+		fprintf(stderr, "video: wiiu_put_picture #%d type=%#x %dx%d pitch=%u bufh=%u p0=%#x p1=%#x Y=%02x,%02x UV=%02x,%02x\n",
+		        pic_log, type, fw, fh, pitch, bufh, p0, p1, Y[0], Y[1], UV[0], UV[1]);
+	}
+	if (p0 && type == PIX_YUV420_PACKED_RASTER) {
+		uint8_t *dy = G(p0);
+		for (int y = 0; y < h; y++) memcpy(dy + (size_t)y * pitch, Y + (size_t)y * (size_t)fw, (size_t)w);
+		uint8_t *dc = p1 ? G(p1) : dy + (size_t)pitch * bufh;
+		for (int y = 0; y < h / 2; y++) memcpy(dc + (size_t)y * pitch, UV + (size_t)y * (size_t)fw, (size_t)w);
+	} else if (p0 && type == PIX_YUV420_RASTER) {
+		uint8_t *dy = G(p0);
+		for (int y = 0; y < h; y++) memcpy(dy + (size_t)y * pitch, Y + (size_t)y * (size_t)fw, (size_t)w);
+		uint8_t *du = p1 ? G(p1) : dy + (size_t)pitch * bufh;
+		uint8_t *dv = du + (size_t)(pitch / 2) * (bufh / 2);
+		for (int y = 0; y < h / 2; y++) {
+			const uint8_t *s = UV + (size_t)y * (size_t)fw;
+			uint8_t *u = du + (size_t)y * (pitch / 2), *v = dv + (size_t)y * (pitch / 2);
+			for (int x = 0; x < w / 2; x++) { u[x] = s[2 * x]; v[x] = s[2 * x + 1]; }
+		}
+	} else if (p0 && type == PIX_RGBA8888) {
+		int bt709 = d->ring[slot].matrix == 1, full = d->ring[slot].full_range != 0;
+		int ky = full ? 256 : 298, oy = full ? 0 : 16;
+		int rv = bt709 ? (full ? 403 : 459) : (full ? 359 : 409), gu = bt709 ? (full ? 48 : 55) : (full ? 88 : 100);
+		int gv = bt709 ? (full ? 120 : 136) : (full ? 183 : 208), bu = bt709 ? (full ? 475 : 541) : (full ? 454 : 516);
+		uint8_t a = RD8(pic + 0x2c), *o = G(p0);
+		for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+			const uint8_t *uv = UV + (size_t)(y / 2) * (size_t)fw + (size_t)(x & ~1);
+			int yy = (Y[(size_t)y * (size_t)fw + (size_t)x] - oy) * ky, u = uv[0] - 128, v = uv[1] - 128;
+			uint8_t *px = o + ((size_t)y * pitch + (size_t)x) * 4;
+			px[0] = clamp8((yy + rv * v + 128) >> 8); px[1] = clamp8((yy - gu * u - gv * v + 128) >> 8); px[2] = clamp8((yy + bu * u + 128) >> 8); px[3] = a;
+		}
+	}
+	WR32(pic + 0x14, (uint32_t)fw); WR32(pic + 0x18, (uint32_t)fh);
+	for (int i = 0; i < 4; i++) WR32(pic + 0x1c + 4 * i, 0);
+	WR32(pic + 0x44, d->ring[slot].fr_den); WR32(pic + 0x48, d->ring[slot].fr_num);
+	WR8(pic + 0x4c, d->ring[slot].has_fr); WR8(pic + 0x4d, d->ring[slot].sar_idc);
+	WR16(pic + 0x4e, d->ring[slot].sar_w); WR16(pic + 0x50, d->ring[slot].sar_h);
+	WR8(pic + 0x52, d->ring[slot].primaries); WR8(pic + 0x53, d->ring[slot].trc);
+	WR8(pic + 0x54, d->ring[slot].matrix); WR8(pic + 0x55, d->ring[slot].full_range);
+	WR8(pic + 0x56, 0); WR8(pic + 0x57, 0); WR8(pic + 0x58, 0);
+	uint64_t p = d->ring[slot].pts;
+	WR32(pic + 0x5c, (uint32_t)(p >> 32)); WR32(pic + 0x60, (uint32_t)p);
+}
+static uint32_t wiiu_take_pictures(Dec *d, uint32_t arr) {
+	uint32_t max = RD32(arr + 4), list = RD32(arr + 8), n = 0;
+	while (n < max && d->q_count > 0) {
+		uint32_t pic = list ? RD32(list + 4 * n) : 0;
+		if (pic) wiiu_put_picture(pic, d, d->q_head);
+		d->q_head = (d->q_head + 1) & 7;
+		d->q_count--;
+		n++; d->pics++;
+	}
+	if (d->draining && d->q_count == 0) d->eof = 1;
+	WR32(arr, n);
+	return n;
+}
 #endif
 
 static void h_avcdec_create(Cpu *c) {   /* (codec, SceAvcdecCtrl *, const SceAvcdecQueryDecoderInfo *) */
@@ -238,6 +410,55 @@ static void h_avcdec_create(Cpu *c) {   /* (codec, SceAvcdecCtrl *, const SceAvc
 	WR32(A1, (uint32_t)k + 0x100);
 	if (video_log()) fprintf(stderr, "video: decoder %d for %ux%u, %u reference frames\n", k, RD32(A2), RD32(A2 + 4), RD32(A2 + 8));
 	RET(0);
+#elif defined(__WIIU__)
+	uint32_t w = RD32(A2), h = RD32(A2 + 4), refs = RD32(A2 + 8);
+	int32_t mw = (int32_t)((w + 15) & ~15u); if (mw < 16) mw = 16;
+	int32_t mh = (int32_t)((h + 15) & ~15u); if (mh < 16) mh = 16;
+	int32_t level = (mw <= 1280 && mh <= 720) ? 32 : 41;
+	uint32_t req = 0;
+	H264Error req_err = H264DECMemoryRequirement(100, level, mw, mh, &req);
+	if (req_err != H264_ERROR_OK || !req) {
+		fprintf(stderr, "video: H264DECMemoryRequirement(%dx%d L%d) failed: %#x (req=%u)\n", mw, mh, level, req_err, req);
+		RET(SCE_VIDEODEC_ERROR_INITIALIZE); return;
+	}
+	pthread_mutex_lock(&decs_mx);
+	int k = -1;
+	for (int i = 0; i < 8; i++) if (!decs[i].used) { k = i; break; }
+	if (k < 0) { pthread_mutex_unlock(&decs_mx); RET(SCE_AVCDEC_ERROR_OUT_OF_MEMORY); return; }
+	Dec *d = &decs[k];
+	memset(d, 0, sizeof *d);
+	d->h264_mem = wiiu_alloc_seg_mem(req);
+	d->frame_buf_sz = ((uint32_t)mw + 255u) * ((uint32_t)mh + 63u) * 3u / 2u + 0x1000u;
+	d->frame_buf = wiiu_alloc_seg_mem(d->frame_buf_sz);
+	if (!d->h264_mem || !d->frame_buf) {
+		fprintf(stderr, "video: wiiu h264 OOM req=%u fbsz=%u\n", req, d->frame_buf_sz);
+		if (d->h264_mem) MEMFreeToDefaultHeap(d->h264_mem);
+		if (d->frame_buf) MEMFreeToDefaultHeap(d->frame_buf);
+		memset(d, 0, sizeof *d);
+		pthread_mutex_unlock(&decs_mx); RET(SCE_AVCDEC_ERROR_OUT_OF_MEMORY); return;
+	}
+	d->self = d;
+	const char *step = "InitParam";
+	H264Error err = H264DECInitParam((int32_t)req, d->h264_mem);
+	if (err == H264_ERROR_OK) { step = "CheckMem"; H264Error seg = H264DECCheckMemSegmentation(d->h264_mem, req); if (seg != H264_ERROR_OK) fprintf(stderr, "video: CheckMem(%p, %u) -> %#x\n", d->h264_mem, req, seg); }
+	if (err == H264_ERROR_OK) { step = "FPTR_OUTPUT"; err = H264DECSetParam_FPTR_OUTPUT(d->h264_mem, wiiu_on_output); }
+	if (err == H264_ERROR_OK) { step = "OUTPUT_PER_FRAME"; err = H264DECSetParam_OUTPUT_PER_FRAME(d->h264_mem, 0); }
+	if (err == H264_ERROR_OK) { step = "USER_MEMORY"; err = H264DECSetParam_USER_MEMORY(d->h264_mem, &d->self); }
+	if (err == H264_ERROR_OK) { step = "Open"; err = H264DECOpen(d->h264_mem); }
+	if (err == H264_ERROR_OK) { step = "Begin"; err = H264DECBegin(d->h264_mem); }
+	if (err != H264_ERROR_OK) {
+		fprintf(stderr, "video: wiiu h264 %s failed: %#x (mem=%p req=%u)\n", step, err, d->h264_mem, req);
+		H264DECClose(d->h264_mem);
+		MEMFreeToDefaultHeap(d->h264_mem); MEMFreeToDefaultHeap(d->frame_buf);
+		memset(d, 0, sizeof *d);
+		pthread_mutex_unlock(&decs_mx); RET(SCE_VIDEODEC_ERROR_INITIALIZE); return;
+	}
+	pthread_mutex_init(&d->mx, NULL);
+	d->used = 1;
+	pthread_mutex_unlock(&decs_mx);
+	WR32(A1, (uint32_t)k + 0x100);
+	if (video_log()) fprintf(stderr, "video: wiiu h264 decoder %d for %ux%u (%u refs, %u KB)\n", k, w, h, refs, req >> 10);
+	RET(0);
 #else
 	RET(SCE_VIDEODEC_ERROR_INITIALIZE);
 #endif
@@ -249,6 +470,22 @@ static void h_avcdec_delete(Cpu *c) {
 	pthread_mutex_lock(&decs_mx);
 	if (video_log()) fprintf(stderr, "video: decoder %d deleted after %llu access units, %llu pictures\n", (int)(d - decs), (unsigned long long)d->aus, (unsigned long long)d->pics);
 	avcodec_free_context(&d->ctx); av_packet_free(&d->pkt); av_frame_free(&d->frm); free(d->buf);
+	pthread_mutex_destroy(&d->mx);
+	memset(d, 0, sizeof *d);
+	pthread_mutex_unlock(&decs_mx);
+	WR32(A0, 0);
+	RET(0);
+#elif defined(__WIIU__)
+	Dec *d = dec_of(A0);
+	if (!d) { RET(SCE_AVCDEC_ERROR_INVALID_PARAM); return; }
+	pthread_mutex_lock(&decs_mx);
+	if (video_log()) fprintf(stderr, "video: wiiu h264 decoder %d deleted after %llu access units, %llu pictures\n", (int)(d - decs), (unsigned long long)d->aus, (unsigned long long)d->pics);
+	H264DECEnd(d->h264_mem);
+	H264DECClose(d->h264_mem);
+	MEMFreeToDefaultHeap(d->h264_mem);
+	MEMFreeToDefaultHeap(d->frame_buf);
+	for (int i = 0; i < 8; i++) free(d->ring[i].nv12);
+	free(d->buf);
 	pthread_mutex_destroy(&d->mx);
 	memset(d, 0, sizeof *d);
 	pthread_mutex_unlock(&decs_mx);
@@ -298,6 +535,36 @@ static void h_avcdec_decode(Cpu *c) {   /* (const SceAvcdecCtrl *, const SceAvcd
 	d->aus += sent;
 	pthread_mutex_unlock(&d->mx);
 	RET(r < 0 && r != AVERROR_INVALIDDATA ? SCE_AVCDEC_ERROR_INVALID_STREAM : 0);   /* (a damaged unit is skipped, as the hardware conceals it) */
+#elif defined(__WIIU__)
+	Dec *d = dec_of(A0); uint32_t au = A1, arr = A2;
+	if (!au || !arr) { RET(SCE_AVCDEC_ERROR_INVALID_POINTER); return; }
+	if (!d) { RET(SCE_AVCDEC_ERROR_INVALID_PARAM); return; }
+	pthread_mutex_lock(&d->mx);
+	if (d->draining || d->eof) {
+		H264DECFlush(d->h264_mem);
+		d->q_head = d->q_count = d->draining = d->eof = 0;
+	}
+	uint32_t es = RD32(au + 0x10), size = RD32(au + 0x14);
+	uint64_t pts = (uint64_t)RD32(au) << 32 | RD32(au + 4);
+	if (es && size) {
+		int n = au_annexb(d, G(es), size);
+		if (n > 0) {
+			DCFlushRange(d->buf, (uint32_t)n);
+			H264Error err = H264DECSetBitstream(d->h264_mem, d->buf, (uint32_t)n, pts == ~0ull ? -1.0 : (double)pts);
+			if (err == H264_ERROR_OK) err = H264DECExecute(d->h264_mem, d->frame_buf);
+			if (err >= 0x1000000) {
+				H264DECFlush(d->h264_mem); H264DECEnd(d->h264_mem); H264DECBegin(d->h264_mem);
+				err = H264DECSetBitstream(d->h264_mem, d->buf, (uint32_t)n, pts == ~0ull ? -1.0 : (double)pts);
+				if (err == H264_ERROR_OK) err = H264DECExecute(d->h264_mem, d->frame_buf);
+			}
+			d->aus++;
+			if (video_log() && (d->aus < 8 || err != H264_ERROR_OK))
+				fprintf(stderr, "video: wiiu AU %llu (%u bytes) -> err %#x, queued %d\n", (unsigned long long)d->aus, size, err, d->q_count);
+		}
+	}
+	wiiu_take_pictures(d, arr);
+	pthread_mutex_unlock(&d->mx);
+	RET(0);
 #else
 	RET(SCE_AVCDEC_ERROR_INVALID_PARAM);
 #endif
@@ -313,6 +580,15 @@ static void h_avcdec_stop(Cpu *c) {   /* (const SceAvcdecCtrl *, SceAvcdecArrayP
 	if (video_log()) fprintf(stderr, "video: stop -> %u picture(s)%s\n", got, d->eof ? " (drained)" : "");
 	pthread_mutex_unlock(&d->mx);
 	RET(0);
+#elif defined(__WIIU__)
+	Dec *d = dec_of(A0); uint32_t arr = A1;
+	if (!arr) { RET(SCE_AVCDEC_ERROR_INVALID_POINTER); return; }
+	if (!d) { RET(SCE_AVCDEC_ERROR_INVALID_PARAM); return; }
+	pthread_mutex_lock(&d->mx);
+	if (!d->draining && !d->eof) { H264DECFlush(d->h264_mem); d->draining = 1; }
+	wiiu_take_pictures(d, arr);
+	pthread_mutex_unlock(&d->mx);
+	RET(0);
 #else
 	RET(SCE_AVCDEC_ERROR_INVALID_PARAM);
 #endif
@@ -323,6 +599,14 @@ static void h_avcdec_flush(Cpu *c) {   /* drop everything held (a seek) */
 	if (!d) { RET(SCE_AVCDEC_ERROR_INVALID_PARAM); return; }
 	pthread_mutex_lock(&d->mx);
 	avcodec_flush_buffers(d->ctx); d->draining = d->eof = 0;
+	pthread_mutex_unlock(&d->mx);
+	RET(0);
+#elif defined(__WIIU__)
+	Dec *d = dec_of(A0);
+	if (!d) { RET(SCE_AVCDEC_ERROR_INVALID_PARAM); return; }
+	pthread_mutex_lock(&d->mx);
+	H264DECFlush(d->h264_mem);
+	d->q_head = d->q_count = d->draining = d->eof = 0;
 	pthread_mutex_unlock(&d->mx);
 	RET(0);
 #else

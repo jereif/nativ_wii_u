@@ -34,6 +34,8 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/frame.h>
+#elif defined(__WIIU__)
+#include "third_party/libfaad2/neaacdec.h"
 #endif
 
 #define AD_ERR_API_FAIL 0x807F0000u
@@ -68,6 +70,8 @@ enum { I_AT9_CONFIG = 4, I_AT9_CH = 8, I_AT9_BITRATE = 12, I_AT9_RATE = 16, I_AT
 static int avc_has(uint32_t type) {   /* the build's libavcodec has this decoder */
 	return avcodec_find_decoder(type == T_AAC ? AV_CODEC_ID_AAC : AV_CODEC_ID_MP3) != 0;
 }
+#elif defined(__WIIU__)
+static int avc_has(uint32_t type) { return type == T_AAC; }   /* silent AAC pacing on Wii U so MP4 movies present video frames */
 #else
 static int avc_has(uint32_t type) { (void)type; return 0; }
 #endif
@@ -86,6 +90,9 @@ typedef struct {
 #ifdef RECOMP_AVCODEC
 	AVCodecContext *av; AVFrame *frm; AVPacket *pkt;
 	uint8_t *in;                /* the frame with libavcodec's zero padding after it */
+#elif defined(__WIIU__)
+	NeAACDecHandle faad;
+	int faad_init;
 #endif
 } Dec;
 static Dec decs[MAX_DECODERS];
@@ -101,6 +108,8 @@ static void dec_free(Dec *d) {   /* (under mx) */
 	free(d->pcm);
 #ifdef RECOMP_AVCODEC
 	avcodec_free_context(&d->av); av_frame_free(&d->frm); av_packet_free(&d->pkt); free(d->in);
+#elif defined(__WIIU__)
+	if (d->faad) NeAACDecClose(d->faad);
 #endif
 	memset(d, 0, sizeof *d);
 }
@@ -219,6 +228,10 @@ static void create(Cpu *c, int external) {   /* External: the caller hands over 
 		d->es_max = (uint32_t)d->ci.superframeSize < AT9_ES_MAX ? (uint32_t)d->ci.superframeSize : AT9_ES_MAX;
 		d->pcm_max = d->pcm_cap = (uint32_t)d->ci.frameSamples * ch * 2;
 	} else if (type == T_AAC) {   /* 1024 samples a frame, 2048 with SBR */
+		static const uint32_t rates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
+		int sr = -1;
+		for (int ri = 0; ri < 13; ri++) if (rates[ri] == rate) sr = ri;
+		d->sfi = sr >= 0 ? sr : 3;
 		d->es_max = AAC_ES_MAX + (adts ? 0x100 : 0);
 		d->pcm_max = ch * 2048 * (sbr ? 2 : 1); d->pcm_cap = ch * 4096;
 	} else {
@@ -231,6 +244,25 @@ static void create(Cpu *c, int external) {   /* External: the caller hands over 
 		dec_free(d); pthread_mutex_unlock(&mx);
 		fprintf(stderr, "    audiodec: %s decoder could not be opened (%u ch, %u Hz)\n", type_name(type), ch, rate);
 		RET(AD_ERR_API_FAIL); return;
+	}
+#elif defined(__WIIU__)
+	if (type == T_AAC) {
+		d->faad = NeAACDecOpen();
+		if (!d->faad) { dec_free(d); pthread_mutex_unlock(&mx); RET(AD_ERR_API_FAIL); return; }
+		NeAACDecConfigurationPtr cfg = NeAACDecGetCurrentConfiguration(d->faad);
+		cfg->outputFormat = FAAD_FMT_16BIT;
+		cfg->downMatrix = 1;
+		NeAACDecSetConfiguration(d->faad, cfg);
+		if (!adts) {
+			uint8_t asc[2] = { (uint8_t)(2 << 3 | d->sfi >> 1), (uint8_t)((d->sfi & 1) << 7 | ch << 3) };
+			unsigned long sr_out = 0; unsigned char ch_out = 0;
+			if (NeAACDecInit2(d->faad, asc, 2, &sr_out, &ch_out) < 0) {
+				dec_free(d); pthread_mutex_unlock(&mx);
+				fprintf(stderr, "    audiodec: libfaad2 AAC init2 failed (%u ch, %u Hz)\n", ch, rate);
+				RET(AD_ERR_API_FAIL); return;
+			}
+			d->faad_init = 1;
+		}
 	}
 #endif
 	d->used = 1;
@@ -286,7 +318,7 @@ static void h_internal_error(Cpu *c) {   /* (ctrl, int32_t *): what the last fai
 static void h_context_size(Cpu *c) {   /* (ctrl, type): what a CreateDecoderExternal caller sets aside; the host keeps its own, so only the size matters */
 	uint32_t e = ctrl_check(A0), type = A1;
 	if (e) { RET(e); return; }
-	RET(type_ok(type) ? (type == T_AAC ? 0x18000 : type == T_MP3 ? 0x10000 : 0x8000) : AD_ERR_INVALID_TYPE);
+	RET(type == T_AT9 ? 0x8000 : type == T_MP3 ? 0x10000 : type == T_AAC ? 0x18000 : AD_ERR_INVALID_TYPE);
 }
 
 #ifdef RECOMP_AVCODEC
@@ -302,11 +334,21 @@ static uint32_t mp3_len(const uint8_t *p) {
 	int mpeg1 = v == 3, hz = mp3_hz[mpeg1 ? 0 : v == 2 ? 1 : 2][sr];
 	return (uint32_t)((mpeg1 ? 144 : 72) * mp3_kbps[!mpeg1][br] * 1000 / hz + pad);
 }
+#endif
+#if defined(RECOMP_AVCODEC) || defined(__WIIU__)
 /* the frame's byte count: ADTS and MP3 headers say it; a raw AAC frame's is read from its syntax (aacframe.h),
  * else it's what the caller set in inputEsSize, else the buffer up to its last nonzero byte (a raw_data_block ends
  * in ID_END's 1-bits) */
 static uint32_t frame_len(Dec *d, const uint8_t *es, uint32_t hint) {
-	if (d->type == T_MP3) return mp3_len(es);
+#ifdef RECOMP_AVCODEC
+	if (d->type == T_MP3) {
+		for (uint32_t i = 0; i + 4 <= d->es_max; i++) {
+			uint32_t n = mp3_len(es + i);
+			if (n && i + n <= d->es_max) return i + n;
+		}
+		return 0;
+	}
+#endif
 	if (d->adts) return es[0] == 0xFF && (es[1] & 0xF0) == 0xF0 ? (uint32_t)(es[3] & 3) << 11 | (uint32_t)es[4] << 3 | es[5] >> 5 : 0;
 	int m = aac_raw_frame_len(es, d->es_max, d->sfi);
 	if (m > 0) return (uint32_t)m;
@@ -315,6 +357,8 @@ static uint32_t frame_len(Dec *d, const uint8_t *es, uint32_t hint) {
 	uint32_t n = d->es_max; while (n && !es[n - 1]) n--;
 	return n;
 }
+#endif
+#ifdef RECOMP_AVCODEC
 /* one frame through libavcodec: the PCM 16-bit interleaved at pcm (under mx) */
 static uint32_t av_decode(Dec *d, uint32_t hint, uint32_t es, uint32_t pcm, uint32_t *used, uint32_t *given) {
 	uint32_t n = frame_len(d, G(es), hint);
@@ -381,6 +425,33 @@ static uint32_t decode_ctrl(uint32_t ctrl, uint32_t nframes) {
 #ifdef RECOMP_AVCODEC
 		if (d->type != T_AT9) r = av_decode(d, hint, es + used_total, pcm + given_total, &used, &given);
 		else
+#elif defined(__WIIU__)
+		if (d->type == T_AAC) {
+			uint32_t n = frame_len(d, G(es + used_total), hint);
+			if (!n || n > d->es_max) { d->last_err = -1; r = AD_ERR_API_FAIL; }
+			else {
+				uint8_t *in_es = G(es + used_total);
+				if (!d->faad_init) {
+					unsigned long sr_out = 0; unsigned char ch_out = 0;
+					if (NeAACDecInit(d->faad, in_es, n, &sr_out, &ch_out) >= 0) d->faad_init = 1;
+				}
+				NeAACDecFrameInfo fi;
+				memset(&fi, 0, sizeof fi);
+				int16_t *samples = d->faad_init ? (int16_t *)NeAACDecDecode(d->faad, &fi, in_es, n) : 0;
+				used = (fi.bytesconsumed > 0 && fi.bytesconsumed <= n) ? (uint32_t)fi.bytesconsumed : n;
+				if (!fi.error && samples && fi.samples > 0) {
+					uint32_t ns = (uint32_t)fi.samples;
+					if (ns * 2u > d->pcm_cap) ns = d->pcm_cap / 2u;
+					int16_t *out = (int16_t *)G(pcm + given_total);
+					for (uint32_t k = 0; k < ns; k++) out[k] = (int16_t)LE16(samples[k]);
+					given = ns * 2u;
+				} else {
+					given = d->ch * 1024u * 2u;
+					if (given > d->pcm_cap) given = d->pcm_cap;
+					memset(G(pcm + given_total), 0, given);
+				}
+			}
+		} else
 #endif
 		r = at9_decode(d, es + used_total, pcm + given_total, &used, &given);
 		if (!r) { used_total += used; given_total += given; }

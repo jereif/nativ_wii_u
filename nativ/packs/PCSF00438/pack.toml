@@ -1,0 +1,22 @@
+# God of War Collection (PCSF00438): started from the pack packs.py generate made, then edited by hand. Experimental: no hooks.
+NAME = "God of War Collection"
+TIER = "experimental"
+ELF = "gow2.self.elf"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 steroid"
+RUN_ENV = "RECOMP_CTRL2_L1R1=1"   # the game reads L1/R1 as 0x400/0x800 from port 0 of sceCtrlReadBufferPositive2 (runtime/gfx/display.c ctrl2_l1r1)
+
+[versions."1.00"]
+sha256 = "3fda3868d00ae4c01deb15d6bdbd7026227788674896674edd8047d5746a0839"
+status = "supported"
+
+# The Wii U build (2026-12-05; nativ-wiiu/tools/wiiu_game.py PCSF00438 show|launch|build|push). Measured on the console
+# (wiiu-v2/README.md): 29-30 fps in normal play, 22-24 in heavy fights.
+[wiiu]
+APP = "gow"
+VARIANT = "abi"                                # recomp_wiiu_abi
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 NATIV_HOT_O3=game_part5,game_part6,mod_libgxm_es4_part0,mod_libgxm_es4_part1"
+# RECOMP_CLOCK=fixed + RECOMP_CLOCK_IDLE=1 + NATIV_FRAME_PACE=0: the game's time 1/30 s a frame -- GoW II's cave wall (the blade
+# dig) fails with the longer frames of the console's ~21 fps (2026-12-04: the frame replayed on an ARM emulator matched the
+# console byte for byte; only dt differed). NATIV_GX2_WIN_KB=1: smaller LDST window copies (README)
+RUN_ENV = "RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=1 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=1"

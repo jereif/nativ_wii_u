@@ -113,6 +113,14 @@ Tested on real hardware as a second title (16,132 functions, ~1.22M ARM instruct
 
 ---
 
+### *Persona 4 Golden* videos
+
+The original `.mp4` files are too heavy for the console. This script converts them to 640x368 without touching the originals (needs `ffmpeg`, or `pip install imageio-ffmpeg`); then copy the new ones over `nativ/PCSE00120/app0/data/movie` on the SD card:
+
+```
+python nativ-wiiu/tools/p4g_videos.py
+```
+
 ## Per-Game Configuration (Packs)
 
 Each game stores **its** Wii U settings in its pack (`nativ/packs/<title>/pack.toml`, or the generated one in `nativ/dump/packs/<title>/pack.toml`), under a `[wiiu]` section:

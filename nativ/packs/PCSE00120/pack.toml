@@ -1,0 +1,26 @@
+# Persona 4 Golden (PCSE00120): made by hand 2026-12-05 for the Wii U build; experimental (not checked on PC). hooks.c beside it.
+NAME = "Persona 4 Golden"
+TIER = "experimental"
+ELF = "eboot.bin.elf"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libscemp4"
+RUN_ENV = ""
+
+# the copy in dump/decrypted/PCSE00120 (its eboot.bin.elf's SHA-256); the version's number wasn't read from the game
+[versions."dump"]
+sha256 = "0e886055b58f97ccaa4cd3906d4d85a1c352e5e636c11797e832944e50d8ebf7"
+status = "supported"
+# a bad angle in fn_8104eb6c replaced by 0 (hooks.c); an address of this build of the game
+IHOOKS = "0x8104f400:p4g_angle_guard"
+
+# The Wii U build (nativ-wiiu/tools/wiiu_game.py PCSE00120 show|launch|build|push). The recipe of the RPX on the console
+# (checked by hash 2026-12-05: p4g_asm.rpx), 30 fps for 11 min (log_udp_1205_122937.txt): PowerPC assembly for the game's
+# functions, -Os, no LTO. -Os: the code is near the RPX's ~32 MB .text limit
+[wiiu]
+APP = "p4g"
+VARIANT = "asm"                                # recomp_wiiu_asm
+RECOMP_FLAGS = "--ppc-asm --abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_SHADER_RPL=1 NATIV_GAME_OPT=-Os NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+# what that run had (then from the card's override.txt, which every game read): kept here as the game's own
+# NATIV_GX2_FETCH_SYNC=1: framebuffer reads flushed from the colour cache (the broken menu text, 2026-12-05). WIN_KB=2: the default
+# NATIV_GX2_ARENA_MB=8 + NATIV_WIIU_HOST_MB=320: leave enough default-heap room for CafeGLSL shader compilation on New Game
+RUN_ENV = "RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=1 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=2 NATIV_GX2_FETCH_SYNC=1 NATIV_GX2_ARENA_MB=8 NATIV_WIIU_HOST_MB=320 RECOMP_VIDEO_LOG=1"

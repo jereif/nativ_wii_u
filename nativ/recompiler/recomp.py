@@ -240,6 +240,9 @@ def spin_loads(insns):
     return out
 
 
+TAIL = " /* tail */"   # (ends a line that calls another function and returns: Fn.tail, reg_locals)
+
+
 class Fn:
     def __init__(self, entry, insns, entries, arm=False):
         self.entry, self.insns, self.entries, self.arm = entry, insns, entries, arm
@@ -769,6 +772,15 @@ class Fn:
                 return [f"{lr}c->r[0] = (uint32_t)guest_time_us();"]
         return [f"{lr}recomp_call_external(c, 0x{target:x}u); if (__builtin_expect(c->stop, 0)) return;"]
 
+    def tail(self, target, nxt):
+        """a plain branch to another function (a tail call). The callee's registers are the final ones: nothing of this
+        function's is reloaded or written back after it. TAIL marks the line for reg_locals. Writing the locals back
+        after the call undid what a split-off epilogue had just popped (Persona 4 Golden: black screen after New Game)"""
+        t = target & ~1
+        if t in self.entries:
+            return [f"fn_{t:08x}(c); return;{TAIL}"]
+        return self.call(target, nxt, link=False) + ["return;"]
+
     def branch(self, i, mn, ops):
         nxt = i.address + i.size
         cc = i.cc
@@ -777,14 +789,14 @@ class Fn:
             if t in self.addrs:
                 body = [f"goto L_{t:08x};"]
             else:   # a tail call into another function
-                body = self.call(t, nxt, link=False) + ["return;"]
+                body = self.tail(t, nxt)
             return body if cc == 15 else [f"if (COND(c, {cc})) {{"] + body + ["}"]
         if mn in ("cbz", "cbnz"):
             r, t = self.r(ops[0].reg, i), ops[1].imm & 0xffffffff
             test = f"{r} {'==' if mn == 'cbz' else '!='} 0"
             if t in self.addrs:
                 return [f"if ({test}) goto L_{t:08x};"]
-            return [f"if ({test}) {{"] + self.call(t, nxt, link=False) + ["return; }"]
+            return [f"if ({test}) {{"] + self.tail(t, nxt) + ["}"]
         if mn == "bl" or (mn == "blx" and ops[0].type == ARM_OP_IMM):
             body = self.call(ops[0].imm & 0xffffffff, nxt)
             return body if cc == 15 else [f"if (COND(c, {cc})) {{"] + body + ["}"]
@@ -794,9 +806,10 @@ class Fn:
                 body = ["return;"]
             else:
                 r = self.r(ops[0].reg, i)
-                body = [f"{{ uint32_t t = {r};" + (f" c->r[14] = 0x{nxt | self.tbit:x}u;" if mn == "blx" else "")
-                        + " GuestFn f = RECOMP_LOOKUP_IC(t & ~1u); if (f) f(c); else recomp_call_external(c, t); }",   # (rt.h: a cache at the site)
-                        "if (__builtin_expect(c->stop, 0)) return;"] + (["return;"] if mn == "bx" else [])
+                go = (f"{{ uint32_t t = {r};" + (f" c->r[14] = 0x{nxt | self.tbit:x}u;" if mn == "blx" else "")
+                      + " GuestFn f = RECOMP_LOOKUP_IC(t & ~1u); if (f) f(c); else recomp_call_external(c, t); }")   # (rt.h: a cache at the site)
+                # bx rN is a tail call too (see tail)
+                body = [f"{go} return;{TAIL}"] if mn == "bx" else [go, "if (__builtin_expect(c->stop, 0)) return;"]
             return body if cc == 15 else [f"if (COND(c, {cc})) {{"] + body + ["}"]
         if mn in ("tbb", "tbh"):
             m = ops[0].mem
@@ -1928,7 +1941,9 @@ def reg_locals(lines, head):
             l = _FLAG_FIELDS.sub(lambda m: f"F.{m.group(1)}", l)
             l = l.replace("VMRS_APSR(c)", "VMRS_APSR2(&F, c)")
         if vfp: l = l.replace("c->vfp.", "V.")
-        if "recomp_setjmp_begin(c)" in l:   # c current for the stub (after the lr just set); its 0, or a longjmp's registers, reloaded
+        if l.endswith(TAIL):   # (a tail call: every register stored before it, none touched after)
+            code = l[:-len(TAIL)].lstrip(); l = l[:len(l) - len(l.lstrip())] + "{ RSO " + code + " }"
+        elif "recomp_setjmp_begin(c)" in l:   # c current for the stub (after the lr just set); its 0, or a longjmp's registers, reloaded
             l = (l.replace("RecompJmp *rj = recomp_setjmp_begin(c);", "RSO RecompJmp *rj = recomp_setjmp_begin(c);")
                   .replace("if (!_setjmp(rj->host)) gr0 = 0; }", "if (!_setjmp(rj->host)) c->r[0] = 0; RSI }"))
             l = _CALLS[-1][0].sub(_CALLS[-1][1], l)
