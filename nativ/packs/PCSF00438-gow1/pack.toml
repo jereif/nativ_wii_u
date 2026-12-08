@@ -1,0 +1,24 @@
+# God of War (the first one) of the God of War Collection (PCSF00438): the collection's other program, gow1.self, with a pack
+# and a work folder of its own (dump/decrypted/PCSF00438-gow1, its app0 a link to the collection's). Experimental: no hooks.
+# The settings start from God of War II's (packs/PCSF00438), except the clock (below); plays on the console (2026-12-08).
+NAME = "God of War (Collection)"
+TIER = "experimental"
+TITLE_ID = "PCSF00438"                         # the game is told it is the collection
+ELF = "gow1.self.elf"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 steroid"
+RUN_ENV = "RECOMP_CTRL2_L1R1=1"
+
+[versions."1.00"]
+sha256 = "202b8d65f6623a1a25900db596c81191fea2037800919747534c02956495a622"
+status = "supported"
+
+# The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSF00438-gow1 show|launch|build|push
+# The real clock (no RECOMP_CLOCK=fixed, unlike GoW II): on the fixed one the flooded ship's water simulation blew up on the console
+# (heights +-128, spikes; 2026-12-08). If a timed action fails at low fps (GoW II's cave wall did on the real clock), look here.
+[wiiu]
+APP = "gow1"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 NATIV_HOT_O3=mod_libgxm_es4_part0,mod_libgxm_es4_part1"
+# as God of War II's (its pack says why). RECOMP_APP0: the collection's data on the card, shared with God of War II
+RUN_ENV = "RECOMP_APP0=fs:/vol/external01/nativ/PCSF00438/app0 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=1 NATIV_GX2_SCALE=720:576 NATIV_GX2_VFETCH=1 NATIV_CORE_OTHER=012"
