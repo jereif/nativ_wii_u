@@ -1406,6 +1406,16 @@ def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
         f"\t.globl {fn_name}_asm",
         f"\t.type {fn_name}_asm, @function",
         f"{fn_name}_asm:",
+        # -DRECOMP_FPROF: what rt.h's ENTER does for a C function -- without it the profiler books this function's time
+        # to its C caller. Its own 16-byte frame holds the caller's name; Cpu.prof_fn is at 352 (checked in rt.h)
+        "#ifdef RECOMP_FPROF",
+        "\tstwu\t%r1, -16(%r1)",
+        "\tlwz\t%r11, 352(%r30)",
+        "\tstw\t%r11, 8(%r1)",
+        f"\tlis\t%r11, 0x{f.entry >> 16:x}",
+        f"\tori\t%r11, %r11, 0x{f.entry & 0xffff:x}",
+        "\tstw\t%r11, 352(%r30)",
+        "#endif",
     ]
     if has_call:
         out += [
@@ -1413,15 +1423,24 @@ def emit_ppc_function(f, eset, asm_entries, stubs, setjmp_stubs, hooks, ihooks):
             f"\tstwu\t%r1, -16(%r1)",
             f"\tstw\t%r0, 20(%r1)",
         ]
-    out += body
+    for line in body:   # (a leaf's early return: with the profiler it has to go through the epilogue too)
+        if line == "	blr":
+            out += ["#ifdef RECOMP_FPROF", f"	b	{ret_lbl}", "#else", line, "#endif"]
+        else:
+            out.append(line)
     out.append(f"{ret_lbl}:")
     if has_call:
         out += [
             f"\tlwz\t%r0, 20(%r1)",
             f"\taddi\t%r1, %r1, 16",
             f"\tmtlr\t%r0",
-            f"\tblr",
         ]
-    else:
-        out.append(f"\tblr")
+    out += [
+        "#ifdef RECOMP_FPROF",
+        "\tlwz\t%r11, 8(%r1)",
+        "\tstw\t%r11, 352(%r30)",
+        "\taddi\t%r1, %r1, 16",
+        "#endif",
+        "\tblr",
+    ]
     return out

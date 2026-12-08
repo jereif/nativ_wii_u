@@ -108,7 +108,7 @@ compile() {   # flags src obj
 	for s in "$RECOMP"/game*_ppc*.S "$RECOMP"/mod_*_ppc*.S; do
 		[ -f "$s" ] || continue
 		bn=$(basename "${s%.S}")
-		if [ ! -f "$OBJ/game/$bn.o" ] || [ "$s" -nt "$OBJ/game/$bn.o" ]; then echo "$CC $ARCH -c $s -o $OBJ/game/$bn.o"; fi
+		if [ ! -f "$OBJ/game/$bn.o" ] || [ "$s" -nt "$OBJ/game/$bn.o" ]; then echo "$CC $ARCH $FPROFF -c $s -o $OBJ/game/$bn.o"; fi
 	done
 } > "$OBJ/jobs.txt"
 n=$(wc -l < "$OBJ/jobs.txt"); echo "wiiu: $n files to compile"

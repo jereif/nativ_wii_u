@@ -1062,6 +1062,9 @@ extern void recomp_trace(Cpu *c, uint32_t addr);
  * returns (a cleanup on a local: every return, whichever), so a thread sampling the game's main Cpu sees the innermost guest
  * function at that moment (runtime/platform/wiiu/stubs.c's profiler). Two stores and a load a call */
 typedef struct { Cpu *c; uint32_t prev; } RecompProfFrame;
+#if defined(__powerpc__)
+_Static_assert(__builtin_offsetof(Cpu, prof_fn) == 352, "ppc_emit.py stores to Cpu.prof_fn at 352");
+#endif
 static inline void recomp_prof_leave(RecompProfFrame *f) { f->c->prof_fn = f->prev; }
 #define ENTER(c, a) RecompProfFrame recomp_pf_ __attribute__((cleanup(recomp_prof_leave))) = { (c), (c)->prof_fn }; (c)->prof_fn = (a)
 #elif defined(RECOMP_VERIFY)

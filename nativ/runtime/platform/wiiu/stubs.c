@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <coreinit/spinlock.h>
 #include <coreinit/mutex.h>
 #include <coreinit/thread.h>
 #include <coreinit/core.h>
@@ -160,7 +161,7 @@ static void core_idle_start(void) { thr_add(OSGetCurrentThread()); }   /* (the m
 /* (NATIV_PROF) the game's own code by function: a thread samples the game main thread's Cpu.prof_fn (-DRECOMP_FPROF: the innermost
  * guest function running) every millisecond, and the profile shows the functions most often found running since the last report.
  * 2026-12-01: the game's main thread runs ~85 ms of its own code a frame in busy scenes -- where it goes */
-#define FP_N 4096
+#define FP_N 16384   /* (a game has ~14,000 functions) */
 static struct { uint32_t fn, n, last; } fp_tab[FP_N]; static uint32_t fp_total, fp_total_last, fp_full;
 extern Cpu *recomp_main_cpu;
 static void *fprof_thread(void *a) {
@@ -169,7 +170,7 @@ static void *fprof_thread(void *a) {
 		OSSleepTicks(OSMicrosecondsToTicks(997));
 		const Cpu *c = recomp_main_cpu; if (!c) continue;
 		const uint32_t fn = __atomic_load_n(&c->prof_fn, __ATOMIC_RELAXED);
-		uint32_t h = (fn * 2654435761u) >> 20;
+		uint32_t h = (fn * 2654435761u) >> 18;
 		for (int k = 0; k < 64; k++, h = (h + 1) & (FP_N - 1)) {
 			if (fp_tab[h].fn == fn && fp_tab[h].n) { fp_tab[h].n++; goto done; }
 			if (!fp_tab[h].n) { fp_tab[h].fn = fn; fp_tab[h].n = 1; goto done; }
@@ -190,8 +191,16 @@ void wiiu_core_idle_line(void) {
 	const uint32_t total = fp_total - fp_total_last; fp_total_last = fp_total;
 	if (!total) return;
 	static uint32_t d[FP_N]; for (int k = 0; k < FP_N; k++) { d[k] = fp_tab[k].n - fp_tab[k].last; fp_tab[k].last = fp_tab[k].n; }
+	{	/* a few hot functions, or time spread thin: the share of the 25, 100 and 400 costliest */
+		static uint32_t e[FP_N]; uint32_t used = 0, sum = 0;
+		for (int k = 0; k < FP_N; k++) if (d[k]) e[used++] = d[k];
+		for (uint32_t i = 1; i < used; i++) { const uint32_t v = e[i]; uint32_t j = i; for (; j && e[j - 1] < v; j--) e[j] = e[j - 1]; e[j] = v; }
+		fprintf(stderr, "  game code spread: %u functions seen, %u samples dropped; share of the costliest", used, fp_full);
+		for (uint32_t i = 0; i < used; i++) { sum += e[i]; if (i == 24 || i == 99 || i == 399) fprintf(stderr, " %u: %.0f%%", i + 1, 100.0 * (double)sum / (double)total); }
+		fprintf(stderr, "\n");
+	}
 	fprintf(stderr, "  game code (main thread, %u samples):", total);
-	for (int r = 0; r < 25; r++) {
+	for (int r = 0; r < 40; r++) {
 		int best = -1; uint32_t bv = 0;
 		for (int k = 0; k < FP_N; k++) if (d[k] > bv) { bv = d[k]; best = k; }
 		if (best < 0 || bv * 200u < total) break;   /* (down to 0.5%) */
@@ -304,19 +313,23 @@ ssize_t pwrite(int fd, const void *buf, size_t n, off_t off) {
 }
 void sync(void) {}
 
-/* ---- libatomic's 8-byte calls (the 750 has no 64-bit atomics; GCC calls these for main.c's 64-bit counters) */
-static OSMutex a8_lock; static int a8_init;
-static void a8_take(void) { if (!__atomic_load_n(&a8_init, __ATOMIC_ACQUIRE)) { OSInitMutex(&a8_lock); __atomic_store_n(&a8_init, 1, __ATOMIC_RELEASE); } OSLockMutex(&a8_lock); }
-uint64_t __atomic_load_8(const volatile void *p, int order) { (void)order; a8_take(); uint64_t v = *(const volatile uint64_t *)p; OSUnlockMutex(&a8_lock); return v; }
-void __atomic_store_8(volatile void *p, uint64_t v, int order) { (void)order; a8_take(); *(volatile uint64_t *)p = v; OSUnlockMutex(&a8_lock); }
-uint64_t __atomic_fetch_add_8(volatile void *p, uint64_t v, int order) { (void)order; a8_take(); uint64_t o = *(volatile uint64_t *)p; *(volatile uint64_t *)p = o + v; OSUnlockMutex(&a8_lock); return o; }
-uint64_t __atomic_add_fetch_8(volatile void *p, uint64_t v, int order) { (void)order; a8_take(); uint64_t o = *(volatile uint64_t *)p + v; *(volatile uint64_t *)p = o; OSUnlockMutex(&a8_lock); return o; }
-uint64_t __atomic_exchange_8(volatile void *p, uint64_t v, int order) { (void)order; a8_take(); uint64_t o = *(volatile uint64_t *)p; *(volatile uint64_t *)p = v; OSUnlockMutex(&a8_lock); return o; }
+/* ---- libatomic's 8-byte calls (the 750 has no 64-bit atomics; GCC calls these for main.c's 64-bit counters). Every import
+ * does three of them and a fixed-clock time read about four, so they take coreinit's spin lock (interrupts off: a holder
+ * can't be preempted), one of 16 picked by the address. They had one OSMutex for all of them, across the three cores:
+ * Persona 4 Golden's main thread spent 15-26% of its own time on its clock reads */
+static OSSpinLock a8_locks[16];   /* (zeroed is unlocked, as OSInitSpinLock leaves one) */
+static OSSpinLock *a8_take(const volatile void *p) { OSSpinLock *l = &a8_locks[((uintptr_t)p >> 3) & 15u]; OSUninterruptibleSpinLock_Acquire(l); return l; }
+#define a8_drop(l) OSUninterruptibleSpinLock_Release(l)
+uint64_t __atomic_load_8(const volatile void *p, int order) { (void)order; OSSpinLock *l = a8_take(p); uint64_t v = *(const volatile uint64_t *)p; a8_drop(l); return v; }
+void __atomic_store_8(volatile void *p, uint64_t v, int order) { (void)order; OSSpinLock *l = a8_take(p); *(volatile uint64_t *)p = v; a8_drop(l); }
+uint64_t __atomic_fetch_add_8(volatile void *p, uint64_t v, int order) { (void)order; OSSpinLock *l = a8_take(p); uint64_t o = *(volatile uint64_t *)p; *(volatile uint64_t *)p = o + v; a8_drop(l); return o; }
+uint64_t __atomic_add_fetch_8(volatile void *p, uint64_t v, int order) { (void)order; OSSpinLock *l = a8_take(p); uint64_t o = *(volatile uint64_t *)p + v; *(volatile uint64_t *)p = o; a8_drop(l); return o; }
+uint64_t __atomic_exchange_8(volatile void *p, uint64_t v, int order) { (void)order; OSSpinLock *l = a8_take(p); uint64_t o = *(volatile uint64_t *)p; *(volatile uint64_t *)p = v; a8_drop(l); return o; }
 _Bool __atomic_compare_exchange_8(volatile void *p, void *expect, uint64_t v, _Bool weak, int so, int fo) {
-	(void)weak; (void)so; (void)fo; a8_take();
+	(void)weak; (void)so; (void)fo; OSSpinLock *l = a8_take(p);
 	uint64_t cur = *(volatile uint64_t *)p; const _Bool ok = cur == *(uint64_t *)expect;
 	if (ok) *(volatile uint64_t *)p = v; else *(uint64_t *)expect = cur;
-	OSUnlockMutex(&a8_lock); return ok;
+	a8_drop(l); return ok;
 }
 
 /* ---- graphics (display.c's presents: gfx_present; phase 3's GX2 backend), the overlay, the frame-cost and stall reports */

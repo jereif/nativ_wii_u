@@ -784,9 +784,11 @@ typedef struct Waiter {
 	uint64_t wake_ns;               /* when wake() signalled it (RECOMP_WAIT_STATS: the hand-off's latency) */
 	pthread_cond_t *cv;
 	struct Waiter *next, *prev;
+	const char *by;                 /* the waking thread's name (waits report) */
 } Waiter;
-typedef struct {
+typedef struct Obj {
 	int kind;
+	struct Obj *cb_next;            /* a callback: the next one created (cb_first) */
 	uint32_t uid, work, attr;       /* lightweight objects are found by their guest work area; attr bit 0x2000: waiters queued by priority */
 	pthread_mutex_t m;
 	int count, max, init, recursive;/* semaphore: count/maximum/initial; mutex: lock count, recursive */
@@ -824,6 +826,10 @@ static Obj *obj_at(uint32_t i) { Obj **p = i / OBJ_PAGE < OBJ_DIR ? obj_pages[i 
 typedef struct WorkNode { Obj *o; struct WorkNode *next; } WorkNode;
 static WorkNode *by_work_hash[1 << 16];
 static volatile uint32_t work_gen;
+/* the callbacks, in creation order. run_callbacks runs on every *CB call (a game's LockLwMutexCB: thousands a frame),
+ * so it walks these and not every kernel object. Appended under klock, read without a lock: objects are never freed,
+ * and a deleted one stays linked and is skipped */
+static Obj *cb_first, *cb_last;
 static Obj *new_obj(int kind, uint32_t name, uint32_t attr) {
 	Obj *o = calloc(1, sizeof *o);
 	pthread_mutex_init(&o->m, 0);
@@ -835,6 +841,10 @@ static Obj *new_obj(int kind, uint32_t name, uint32_t attr) {
 	if (!obj_pages[nobjs / OBJ_PAGE]) obj_pages[nobjs / OBJ_PAGE] = calloc(OBJ_PAGE, sizeof(Obj *));
 	obj_pages[nobjs / OBJ_PAGE][nobjs % OBJ_PAGE] = o;
 	nobjs++;
+	if (kind == CALLBACK) {
+		__atomic_store_n(cb_last ? &cb_last->cb_next : &cb_first, o, __ATOMIC_RELEASE);
+		cb_last = o;
+	}
 	pthread_mutex_unlock(&klock);
 	return o;
 }
@@ -899,7 +909,7 @@ static void dequeue(Obj *o, Waiter *w) {
 }
 static void timer_fire(Obj *o);   /* (timers, below) */
 static uint64_t timer_slice_us(Obj *o);
-static void wake(Obj *o, Waiter *w, uint32_t result) { dequeue(o, w); w->result = result; if (waitstats_on()) w->wake_ns = waitstats_now(); __atomic_store_n(&w->woken, 1, __ATOMIC_RELEASE); pthread_cond_signal(w->cv); }
+static void wake(Obj *o, Waiter *w, uint32_t result) { dequeue(o, w); w->result = result; w->by = cur_thread ? cur_thread->name : w->tid == main_thread.uid ? "host" : "main"; if (waitstats_on()) w->wake_ns = waitstats_now(); __atomic_store_n(&w->woken, 1, __ATOMIC_RELEASE); pthread_cond_signal(w->cv); }
 /* RECOMP_WAIT_SPIN_US=n: a wait spins up to n us for its wake before it sleeps (o->m let go meanwhile). A job system's
  * hand-offs come within microseconds; a sleep and a wake cost more than that under load (RECOMP_WAIT_STATS: 8-13 us on
  * average on Windows in Killzone's level, up to 140 us). Off by default (an experiment) */
@@ -912,12 +922,41 @@ static inline void cpu_relax(void) {
 #endif
 }
 static uint64_t spin_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+/* (NATIV_PROF) who waits for what, and who wakes them: each (waiting thread, object, waker)'s time since the last report --
+ * a game's main thread sat 16 ms a frame in sceKernelWaitEventFlag (GoW II's fights) with nothing saying for what */
+#define MW_N 192
+static struct { uint32_t tid, uid, bits; int kind; const char *by; char who[32], what[32]; uint64_t us; uint32_t n; } mw[MW_N]; static int nmw;
+static pthread_mutex_t mw_m = PTHREAD_MUTEX_INITIALIZER;
+static int mw_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_PROF"); v = e && atoi(e) > 0; } return v; }
+static void mw_add(const Obj *o, const Waiter *w, uint64_t us) {
+	const char *by = w->woken ? w->by : "timeout";
+	pthread_mutex_lock(&mw_m);
+	int i = 0; while (i < nmw && !(mw[i].tid == w->tid && mw[i].uid == o->uid && mw[i].bits == w->bits && mw[i].by == by)) i++;
+	if (i == nmw && nmw < MW_N) { nmw++; mw[i].tid = w->tid; mw[i].uid = o->uid; mw[i].bits = w->bits; mw[i].by = by; mw[i].kind = o->kind; mw[i].us = 0; mw[i].n = 0; snprintf(mw[i].who, sizeof mw[i].who, "%s", SELF()->name); snprintf(mw[i].what, sizeof mw[i].what, "%.31s", o->name); }
+	if (i < nmw) { mw[i].us += us; mw[i].n++; }
+	pthread_mutex_unlock(&mw_m);
+}
+/* the costliest of them, a line each, and the counts start over. kind: the object's (6 mutex, EVF, ...) */
+void kernel_waits_report(uint32_t frames) {
+	if (!frames || !mw_on()) return;
+	pthread_mutex_lock(&mw_m);
+	for (int shown = 0; shown < 20; shown++) {
+		int best = -1; for (int i = 0; i < nmw; i++) if (mw[i].us && (best < 0 || mw[i].us > mw[best].us)) best = i;
+		if (best < 0 || mw[best].us / frames < 500) break;
+		fprintf(stderr, "  wait: '%s' on kind %d '%s' (uid %#x, bits %#x) %.1f ms, %.1f times a frame, woken by '%s'\n", mw[best].who, mw[best].kind, mw[best].what, mw[best].uid, mw[best].bits,
+		        (double)mw[best].us / 1000.0 / frames, (double)mw[best].n / frames, mw[best].by ? mw[best].by : "?");
+		mw[best].us = 0;
+	}
+	nmw = 0;
+	pthread_mutex_unlock(&mw_m);
+}
 /* block as w on o (o->m held) until woken (-> the waker's result), the deadline (WAIT_TIMEOUT,
  * *timeout = 0) or the object's deletion (the kind's WAIT_DELETE code) */
 static uint32_t wait_on(Obj *o, Waiter *w, uint32_t timeout_p, uint32_t edelete, uint32_t wait_type) {
 	struct timespec ts; int timed = deadline(timeout_p, &ts);
 	const uint64_t ws_t0 = waitstats_on() ? waitstats_now() : 0;
 	if (ws_t0) waitstats_begin(ws_t0);
+	const uint64_t mw_t0 = mw_on() ? mono_us() : 0;
 	w->tid = cur_tid; w->prio = cur_prio(); w->cv = wait_cv();
 	enqueue(o, w);
 	thread_waits(wait_type, o->uid);
@@ -951,6 +990,7 @@ static uint32_t wait_on(Obj *o, Waiter *w, uint32_t timeout_p, uint32_t edelete,
 	if (t) cb_publish(t, 0, 0);
 	thread_waits(0, 0);
 	if (ws_t0) waitstats_wait(ws_t0, w->woken ? w->wake_ns : 0);
+	if (mw_t0) mw_add(o, w, mono_us() - mw_t0);
 	if (b) {   /* a slot again, without o->m: a slot holder may need o->m meanwhile (the wake, the result, a deletion are all re-read under it below) */
 		pthread_mutex_unlock(&o->m);
 		sched_block_end();
@@ -1399,9 +1439,8 @@ static uint32_t run_callbacks(Cpu *c) {
 	display_vblank_callbacks();
 	__atomic_store_n(&t->cb_pending, 0, __ATOMIC_RELEASE);
 	uint32_t ran = 0;
-	for (int i = 0; i < nobjs; i++) {
-		Obj *o = obj_at((uint32_t)i);
-		if (!o || o->kind != CALLBACK || o->deleted || o->owner != t->uid) continue;
+	for (Obj *o = __atomic_load_n(&cb_first, __ATOMIC_ACQUIRE); o; o = __atomic_load_n(&o->cb_next, __ATOMIC_ACQUIRE)) {
+		if (o->deleted || o->owner != t->uid) continue;
 		pthread_mutex_lock(&o->m);
 		int n = o->ncount; uint32_t arg = o->notify_arg, id = o->notifier;
 		o->ncount = 0; o->notifier = 0;

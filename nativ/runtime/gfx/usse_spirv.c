@@ -276,6 +276,8 @@ void usse_spirv_set_ldst_ubo(int on) { ldst_ubo = on != 0; }
  * (Cemu's GPU reads the guest's little-endian words byte-swapped; the console's as they are) */
 static int vf_tex_bswap;
 void usse_spirv_set_vf_bswap(int on) { vf_tex_bswap = on != 0; }
+static int vf_rebased;   /* the host's indices start at 0 for the draw's lowest vertex (GX2): the index register gets it back from vfetch.y */
+void usse_spirv_set_vf_rebased(int on) { vf_rebased = on != 0; }
 static int vary_sem(const UsseVertexLayout *vl, int k, int *ncomp) {   /* semantic k's first O word in a vertex program, -1 if it has none */
 	int base = -1, n = 0;
 	if (vl) { if (k < 10) { base = vl->o_tex[k]; n = vl->ncomp_tex[k]; } else if (k == 10) { base = vl->o_color0; n = 4; } else if (k == 11) { base = vl->o_color1; n = 4; } else if (k == 12) { base = vl->o_fog; n = 2; } }
@@ -2246,7 +2248,11 @@ static void emit_vertex_fetch(Gen *g, const UsseVfLayout *vf, int npa, int *ok) 
 			store(s, p, uop2(s, SpvOpBitwiseOr, load(s, tu, p), w));
 		}
 	}
-	if (vf->index_reg >= 0 && vf->index_reg < npa) store(s, access1(s, g->ptr_priv_u, g->var_pa, c_uint(s, (uint32_t)vf->index_reg)), g->vindex);
+	if (vf->index_reg >= 0 && vf->index_reg < npa) {
+		uint32_t ix = g->vindex;
+		if (vf_rebased) { uint32_t pl = nid(s); INS(&s->func, SpvOpAccessChain, g->ptr_sa_u, pl, g->var_sa, c_uint(s, 4), c_uint(s, 1)); ix = uop2(s, SpvOpIAdd, ix, load(s, tu, pl)); }
+		store(s, access1(s, g->ptr_priv_u, g->var_pa, c_uint(s, (uint32_t)vf->index_reg)), ix);
+	}
 	if (vf->instance_reg >= 0 && vf->instance_reg < npa) store(s, access1(s, g->ptr_priv_u, g->var_pa, c_uint(s, (uint32_t)vf->instance_reg)), zero_w);
 }
 

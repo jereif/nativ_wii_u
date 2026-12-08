@@ -136,6 +136,7 @@ void usse_spirv_set_ldst_ubo(int on);
 #define USSE_VF_TEX_W 4096u   /* (a stream's texture: 32-bit texels, this many a row) */
 #define USSE_VF_TEX_SHIFT 12u
 void usse_spirv_set_vf_bswap(int on);
+void usse_spirv_set_vf_rebased(int on);
 #define USSE_LDST_UBO_WORDS 16384u
 /* words a texel holds (4: an uvec4; 1: the word in .x only -- tried against Cemu's texture hash, which reads the first word
  * of every 16 bytes, and it changed nothing: 2026-11-29) */

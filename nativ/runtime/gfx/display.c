@@ -421,7 +421,9 @@ static pthread_mutex_t vbcb_lock = PTHREAD_MUTEX_INITIALIZER;
  * the same recorded session delivered different numbers of vblank notifications, and whatever a
  * game drives from its vblank callback ran a different number of times (the replay drift). */
 static uint64_t vb_edges_seen(void) { return clock_fixed() ? vclock_edges() : vb_now(); }
+static int vbcb_used;   /* a callback was registered once: before that every CB call returns here, no clock read, no lock */
 void display_vblank_callbacks(void) {
+	if (!__atomic_load_n(&vbcb_used, __ATOMIC_ACQUIRE)) return;
 	uint64_t now = vb_edges_seen();
 	pthread_mutex_lock(&vbcb_lock);
 	for (int i = 0; i < 8; i++) if (vbcbs[i].uid && now > vbcbs[i].last) { kernel_notify_callback(vbcbs[i].uid, (uint32_t)(now - vbcbs[i].last), 0); vbcbs[i].last = now; }
@@ -433,7 +435,7 @@ static void h_register_vblank_cb(Cpu *c) {   /* (callback uid) */
 	int at = -1;
 	for (int i = 0; i < 8; i++) if (vbcbs[i].uid == A0) at = i;
 	for (int i = 0; at < 0 && i < 8; i++) if (!vbcbs[i].uid) at = i;
-	if (at >= 0) { vbcbs[at].uid = A0; vbcbs[at].last = vb_edges_seen(); }
+	if (at >= 0) { vbcbs[at].uid = A0; vbcbs[at].last = vb_edges_seen(); __atomic_store_n(&vbcb_used, 1, __ATOMIC_RELEASE); }
 	pthread_mutex_unlock(&vbcb_lock);
 	RET(at >= 0 ? 0 : 0x80290001u);
 }

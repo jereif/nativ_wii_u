@@ -19,4 +19,9 @@ BUILD_ENV = "NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 
 # RECOMP_CLOCK=fixed + RECOMP_CLOCK_IDLE=1 + NATIV_FRAME_PACE=0: the game's time 1/30 s a frame -- GoW II's cave wall (the blade
 # dig) fails with the longer frames of the console's ~21 fps (2026-12-04: the frame replayed on an ARM emulator matched the
 # console byte for byte; only dt differed). NATIV_GX2_WIN_KB=1: smaller LDST window copies (README)
-RUN_ENV = "RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=1 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=1"
+# NATIV_GX2_SCALE=720:576: the 3D pass (720x408) drawn 576 wide, for the scenes where the GPU is the limit
+# NATIV_GX2_VFETCH=1: the big meshes' vertices fetched by the GPU (over wiiu_common.txt's 0; small meshes keep the CPU's
+# records, NATIV_GX2_VF_MIN -- checked on the console 2026-12-07)
+# NATIV_CORE_OTHER=012 (core numbers): the game's secondary threads on core 0 too, below its main thread -- in fights the
+# main thread waited 12-20 ms a frame for the Particle Thread, kept to cores 1+2 behind the drawing and the sound (2026-12-08)
+RUN_ENV = "RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=1 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=1 NATIV_GX2_SCALE=720:576 NATIV_GX2_VFETCH=1 NATIV_CORE_OTHER=012"
