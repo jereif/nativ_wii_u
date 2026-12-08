@@ -27,20 +27,6 @@ De cada juego se probaron solo algunas partes; ninguno se probó de principio a 
 
 ---
 
-## Resultados en Hardware Real (Wii U)
-
-| Escena (*God of War II*) | Inicio | Estado actual | Mejora |
-|---|---:|---:|---|
-| **Juego normal** (~210–455 draws, 60k–86k tris) | ~18–22 fps | **29.1 – 29.9 fps** (33.4–34.4 ms) | **30 fps estables** |
-| **Combate pesado** (~500–766 draws, 95k–121k tris) | ~12–14 fps | **22.0 – 24.1 fps** (41.6–45.4 ms) | **+8 a +10 fps** |
-| **Pico extremo** (~825–900 draws, 140k–150k tris) | 10.2 fps (98 ms) | **15.0 – 19.5 fps** (51.3–66.8 ms) | **-31 a -47 ms/frame** |
-| **Hilo `graphics` (Core 2, ~850 draws)** | 81.7 ms | **28.7 – 31.6 ms** | **~2.6× más rápido** |
-| **`main thread: running commands` (Core 1, ~850 cmds)** | ~13–15 ms | **5.4 – 6.7 ms** | **~2× más rápido** |
-| **Audio (AX 48 kHz)** | ~700 *ring resets* / 2 min | **0 *ring resets*** (5,100+ frames) | **Fluido, sin cortes** |
-| **Estabilidad** | Cuelgues FS / audio | **0 crashes, 0 STRAY/GUARD** | Física y animaciones intactas |
-
----
-
 ## Optimizaciones Implementadas
 
 ### 1. Recompilador ARM→C y Compilación (`nativ/recompiler/recomp.py`, `rt.h`, `build.sh`)
