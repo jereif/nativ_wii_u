@@ -3,14 +3,27 @@
 **English** | [Español](README.es.md)
 
 > [!WARNING]
-> **Experimental repository:** both **God of War II (`PCSF00438`)** and **Persona 4 Golden (`PCSE00120`)** are currently **unstable** (expect potential crashes, long stalls during first-time shader compilation, graphical/text glitches, or unimplemented features such as MP4 cutscenes). Use for testing and development purposes only.
+> **Experimental repository:** every game here is **experimental** (expect possible crashes, hangs while loading, long pauses the first time shaders are compiled, graphical glitches or low frame rates). Use for testing and development only.
 
 > [!NOTE]
-> This project, its Wii U port, optimizations, and documentation were developed with **AI assistance (Antigravity / Gemini)** alongside real-hardware testing and debugging.
+> This project, its Wii U port, optimizations, and documentation were developed with **AI assistance (Antigravity / Gemini, and Claude)** alongside real-hardware testing and debugging.
 
 Port and optimization of [Project Nativ](https://github.com/TheLostPantheon/nativ) (PS Vita ARMv7 → C static recompiler + HLE/GX2 runtime) running natively on **Nintendo Wii U** (real hardware with Aroma).
 
 All optimizations were benchmarked and verified on real console hardware using **God of War II (`PCSF00438`)** as a stress-test target (one of the heaviest and least optimized games in the PS Vita library, emitting up to 850–950 draw calls and 140k+ triangles per frame).
+
+---
+
+## Status by game (real hardware, 2026-12-08)
+
+| Game | State | Frame rate |
+|---|---|---|
+| **God of War II** (`PCSF00438`) | Playable | 24–30 fps normal, 16–22 heavy fights |
+| **God of War** (`PCSF00438-gow1`) | Playable | 17–30 fps |
+| **Persona 4 Golden** (`PCSE00120`) | Playable, slow in 3D | 30 fps menus, 11–26 fps in 3D |
+| **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Reaches gameplay, **not comfortable to play** | ~12 fps in the jungle |
+
+Only parts of each game have been played; none has been tested from start to finish.
 
 ---
 
@@ -73,6 +86,12 @@ In CafeOS, lower numbers mean higher priority, and `NATIV_QUANTUM=0` avoids kern
   - Skips redundant `GX2_INVALIDATE_MODE_CPU` in `inv_upto()` and `vnew`/`inew` on real hardware (`win_le != 0`, since Core 2 already ran `DCFlushRange`).
   - Per-slot state caching for `GX2SetAttribBuffer`, `GX2SetPixelTexture`, and `GX2SetPixelSampler`.
 
+### 6. Later additions (December 2026)
+- **Render scale (`NATIV_GX2_SCALE=<from>:<to>`):** draws a game's 3D pass at a lower width where the GPU is the limit.
+- **Secondary programs prepared once (`usse.c`):** the small per-draw shader setup programs are turned into a list of word moves instead of being interpreted every draw, and checked against the interpreter while running. In MGS3's heavy view their cost went from 15.2 to 7.8 ms a frame; the frame rate there did not change (the game's own render thread became the limit). In Persona 4 the gain is small. `RECOMP_USSE_PLAN=0` turns it off.
+- **Vertex/index caches:** old entries are evicted when slots run low (before, they could get stuck and repack every frame).
+- **Cheaper callbacks and 64-bit atomics** (`kernel.c`, `stubs.c`).
+
 ---
 
 ## Evaluated Experiments (Optional / Off by Default)
@@ -80,7 +99,7 @@ In CafeOS, lower numbers mean higher priority, and `NATIV_QUANTUM=0` avoids kern
 Documented from real-hardware testing to avoid repeating dead ends:
 - **1-to-1 PowerPC ASM backend (`--ppc-asm`, `ppc_emit.py`, `ppc_trampoline.S`):** emitted 8,168 functions (~408k insns) and ran 3,600+ frames with 0 crashes, but scored **12.6 fps** vs **16.6–19.5 fps** on GCC `-O2 -flto`. On an in-order CPU like PPC 750, without instruction scheduling, FPR allocation, and cross-function inlining, GCC + LTO beats 1-to-1 ASM.
 - **Espresso Paired-Singles in C (`NATIV_WIIU_PS=1`):** ran cleanly on real hardware, but tied / lost ~1 ms because taking `&V.d[k]` forces `VfpRegs` onto the stack and breaks register-to-register FPR usage.
-- **`NATIV_GX2_VFETCH=1`:** causes visual glitches on real hardware (needs shader-level debugging); keep `NATIV_GX2_VFETCH=0`.
+- **GPU vertex fetch (`NATIV_GX2_VFETCH=1`):** off by default. Used for every draw it glitches on real hardware; limited to big meshes (`NATIV_GX2_VF_MIN`) it works and is enabled in the God of War packs. In MGS3 it made no real difference and stays off.
 
 ---
 
@@ -90,11 +109,20 @@ The Wii U features a **tri-core IBM PowerPC 750CL (Espresso) at 1.24 GHz**, **in
 
 1. **Why *God of War II* tops out at ~15–24 fps in heavy combat:**
    - The PS Vita port of *God of War Collection* already ran at ~20–30 fps on Vita itself because it emits **700–950 draw calls**, **120k–150k triangles**, and up to **20,000 dynamic vertices** per frame.
-   - At 850–950 draws, **all 3 Espresso cores and the Latte GPU hit their simultaneous limit** (~35–45 ms across Cores 0/1/2 plus ~11–18 ms GPU/present wait).
-   - The only remaining high-impact optimization for extreme peaks would be fixing `NATIV_GX2_VFETCH=1` to offload vertex packing (7–13 ms on Core 2) to the GPU.
+   - Later measurements (2026-12-08): in the slow fights the limit is the **game's own main thread** (the translated game logic); the graphics thread is idle about half of the frame there.
 2. **What to expect in other PS Vita games:**
    - All recompiler, runtime, audio, and GX2 optimizations **carry over automatically to any other title**.
-   - Better-optimized Vita games typically emit **150–400 draw calls/frame**. In that range, this baseline already holds a **steady 29–30 fps** with headroom on all 3 cores and clean audio.
+   - It depends on the game. Light scenes (menus, 2D, a few hundred draws) hold 30 fps; heavy 3D does not (see MGS3 below). Check which thread limits a game before optimising it.
+
+---
+
+## Notes on *Metal Gear Solid 3* (`PCSE00020`)
+
+- **Code size:** about 10 MB of ARM code, ~87 MB of `.text` once translated. Over 32 MB the program aborted at start because of where the linker placed a branch trampoline; `NATIV_BIG_TEXT=1` in `build.sh` fixes the order.
+- **Installed channel only:** that big, an `.rpx` launched from the SD card fails (error 160-2200), so it is packaged as an installable title with `nativ-wiiu/tools/wup/make_title_mgs3.py` and `pack_gow.py`. This needs your own console's `otp.bin`: **never share, commit or upload it**.
+- **Memory** is very tight; the pack's `RUN_ENV` documents each setting.
+- **Performance:** in the heavy jungle views (~2,300 draws a frame) it runs at ~12 fps; the original targets about 30 on Vita.
+- One hang while loading, before the menu, was seen once and did not happen on the next start; its cause is unknown.
 
 ---
 
@@ -102,12 +130,12 @@ The Wii U features a **tri-core IBM PowerPC 750CL (Espresso) at 1.24 GHz**, **in
 
 Tested on real hardware as a second title (16,132 functions, ~1.22M ARM instructions):
 
-- **Performance:** runs at a **locked 28.7 – 30.0 fps** (`33.3–34.9 ms/frame`), with `graphics` taking only **1.9 – 4.9 ms** on Core 2 and ~25 ms idle on Core 0 — confirming well-optimized Vita games have plenty of CPU/GPU headroom on Wii U.
+- **Performance:** **30 fps** in menus and light scenes; in 3D areas roughly **11–26 fps** depending on the scene (both the CPU and the GPU limit). Lower frame rates also make characters move slower. The pack draws the 3D pass 512 pixels wide (`NATIV_GX2_SCALE=840:512`).
 - **32 MB `.text` limit (`abort called` on boot):**
   - Under C (`-O2`/`-Os` + LTO), `.text` reached **38.7 MB**, exceeding PowerPC/CafeOS's ~32 MB code limit.
   - Solved by using `--ppc-asm` (shrinking `.text` to **31.96 MB**, `23.57 MB` RPX) and splitting the shader compiler (`SPIRV-Cross` + `CafeGLSL`) into a separate dynamic library (**`nativ_shaders.rpl`**).
 - **RAM pressure (MEM2):** P4G reserves **495 MiB** guest heap + **40 MB** GX2 arena; the largest contiguous free block drops to **4–8 MB**, so `gfx_gx2.c` automatically lowers the vertex/index cache budget from 24 MB down to **5–6 MB**.
-- **MP4 cutscenes (`SceMp4`):** without `h_mp4_fail` in `stubs.c`, `SceMp4_05474AF0` returned `0` (success) and the game hung on a black screen waiting for the intro video. Returning an error (`0x80020001`) skips the movie cleanly into gameplay. Hardware H.264 decoding (`h264.rpl` in WUT) + `SceMp4` demuxing remains pending for cutscene playback.
+- **MP4 cutscenes (`SceMp4`):** they play with the videos converted by the script below.
 - **Dynamic menu text (`P4`/`P8`/`U8`):** partial texture sampling (`tex_sig`) missed newly rasterized glyphs in the font atlas; `NATIV_GX2_TEX_FULL_PAL=1` was added in `gfx_gx2.c` to hash every byte of paletted/U8 textures.
 - **On-the-fly shader compilation:** entering new 3D areas for the first time compiles ~15 shaders back-to-back (~0.3–0.9 s each) until cached in `sd:/nativ/cache/PCSE00120/`.
 
@@ -222,6 +250,7 @@ Logs are saved automatically to `nativ-wiiu/build/log_udp_<MMDD_HHMMSS>.txt`.
 - **[Exzap / CafeGLSL](https://github.com/Exzap/CafeGLSL):** on-console GLSL → GX2/Latte shader compiler (`libcafeglsl.a`) used to compile translated shaders at runtime.
 - **[J-Glitch2502 / 3dii-u](https://github.com/J-Glitch2502/3dii-u):** reference for feeding Wii U AX (`sndcore2`) ring-buffer voices (`audio_wiiu.c`), WUT synchronization patterns (`sync_wiiu.c`), and network logging.
 - **Antigravity (Google DeepMind AI):** technical assistance with Core 0/1/2 optimization, GX2, AX audio, PowerPC ASM backend, real-hardware profiling, initial game bring-up, and documentation.
+- **Claude (Anthropic, via Claude Code):** assistance with further Wii U optimizations, God of War 1 and Metal Gear Solid 3 bring-up, packaging and documentation.
 
 ---
 

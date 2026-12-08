@@ -1291,6 +1291,9 @@ static uint32_t vc_sig(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv) {
 	uint32_t idx[16];
 	if (nv > 1) { const uint32_t d = nsamp - 1u; for (uint32_t k = 0; k < nsamp; k++) idx[k] = lo + (nv - 1u) * k / d; }
 	else { for (uint32_t k = 0; k < nsamp; k++) idx[k] = lo; }
+	/* (2026-12-08) the samples asked from memory ahead (dcbt), so their misses overlap instead of queueing one by one: this
+	 * check was 8.6 ms a frame at MGS3's ~2200 draws */
+	for (int i = 0; i < pk->n; i++) { const GfxPackAttr *a = &pk->a[i]; for (uint32_t k = 0; k < nsamp; k++) __builtin_prefetch(G(a->base + idx[k] * a->stride)); }
 	for (int i = 0; i < pk->n; i++) {
 		const GfxPackAttr *a = &pk->a[i];
 		const uint32_t base = a->base, stride = a->stride;
@@ -1326,7 +1329,7 @@ static void sec_run(const UsseProgram *p, UsseDraw *d, UsseInst *scratch) {
 		usse_set_fast(0); sec_run_inner(p, &ref, scratch); usse_set_fast(1);
 		const uint64_t t = tnow(); sec_run_inner(p, d, scratch); sec_us += tnow() - t;
 		if (memcmp(ref.sa, d->sa, sizeof d->sa)) { int w = 0; while (w < 256 && ref.sa[w].u == d->sa[w].u) w++; if (bad++ < 10) fprintf(stderr, "usse: fast path differs on secondary %p: SA%d %08x, generic %08x\n", (const void *)p, w, d->sa[w].u, ref.sa[w].u); *d = ref; }
-		static int said; if (!left && !said++) fprintf(stderr, "usse: fast path checked on 3000 secondary programs: %d differ\n", bad);
+		static int said; if (!left && !said++) { extern uint32_t usse_plan_runs, usse_plan_interp; fprintf(stderr, "usse: fast path checked on 3000 secondary programs: %d differ (%u prepared runs, %u instructions of them interpreted)\n", bad, usse_plan_runs, usse_plan_interp); }
 		return;
 	}
 	const uint64_t t = tnow(); sec_run_inner(p, d, scratch); sec_us += tnow() - t;

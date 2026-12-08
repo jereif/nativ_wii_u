@@ -25,5 +25,5 @@ BUILD_ENV = "NATIV_SHADER_RPL=1 NATIV_GAME_OPT=-Os NATIV_NO_SCALAR_FZ=1 NATIV_FA
 # what that run had (then from the card's override.txt, which every game read): kept here as the game's own
 # NATIV_GX2_FETCH_SYNC=1: framebuffer reads flushed from the colour cache (the broken menu text, 2026-12-05). WIN_KB=2: the default
 # NATIV_GX2_ARENA_MB=16 + NATIV_WIIU_HOST_MB=320: leave enough default-heap room for CafeGLSL shader compilation on New Game
-# (8 made busy scenes wait 9-19 ms a frame for room). NATIV_GX2_SCALE=840:640: the 3D pass (840 wide) drawn 640 wide, GPU-bound there
-RUN_ENV = "RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=1 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=2 NATIV_GX2_FETCH_SYNC=1 NATIV_GX2_SCALE=840:640 NATIV_GX2_ARENA_MB=16 NATIV_WIIU_HOST_MB=320 RECOMP_VIDEO_LOG=1"
+# (8 made busy scenes wait 9-19 ms a frame for room). NATIV_GX2_SCALE=840:512: the 3D pass (840 wide) drawn 512 wide, GPU-bound there (640 until 2026-12-08)
+RUN_ENV = "RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=1 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=2 NATIV_GX2_FETCH_SYNC=1 NATIV_GX2_SCALE=840:512 NATIV_GX2_ARENA_MB=16 NATIV_WIIU_HOST_MB=320 RECOMP_VIDEO_LOG=1"

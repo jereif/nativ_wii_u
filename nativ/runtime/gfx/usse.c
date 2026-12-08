@@ -658,6 +658,7 @@ struct UsseProgram {
 	int pa_words;          /* vertex: PA words the program can read (header's primary register count, the attribute slots, the index/instance registers), rounded up to 4 -- the GPU backend's per-vertex record */
 	UOp *sec, *prim; int nsec, nprim;
 	int sec_entry, prim_entry;   /* usse_code_entry's answer per stage: -1 no calls */
+	struct SecPlan *plan;   /* the secondary program prepared once (sec_plan_build); shared with the decode, 0 not yet */
 	UsseVertexLayout vl;
 	UsseFragLayout fl;
 	uint32_t literal_addr, literal_words;   /* container 16's data, for the uniform-buffer-address table */
@@ -1659,7 +1660,180 @@ static void run_program(Ctx *cx, const UOp *code, int n, int entry) {
 }
 /* RECOMP_TRACE_DRAW (gfx_soft.c): the trace switched on for one draw's programs only */
 void usse_set_trace(int on) { g_trace_force = on; }
+/* (2026-12-08) A secondary program prepared once. It runs for almost every draw (MGS3: ~4,000 runs, 15 ms a frame), and
+ * most of it is copies (VPCK) and loads (LDST) whose registers never change: each becomes a list of word moves with the
+ * registers already worked out. Anything else stays an instruction for the interpreter (P_INTERP); a program with
+ * branches, calls or repeat-increment changes keeps no plan. gfx_gx2.c's sec_run compares the results with the generic
+ * interpreter's. RECOMP_USSE_PLAN=0: off */
+enum { P_MOV, P_CONST, P_H2F, P_F2H, P_H2H, P_LD, P_INTERP };
+#define P_NONE 0xFFFFu
+#define P_SA 480u   /* a register's place: 0-479 temp, PA, O (UsseInst's first three arrays), then SA */
+#define PLAN_MAX 256
+typedef struct { uint8_t kind, ssh, dsh, count; uint16_t dst, a, b, c; uint32_t imm; const UOp *op; } POp;
+typedef struct SecPlan { int n; POp op[]; } SecPlan;
+static SecPlan sec_plan_none;
+uint32_t usse_plan_runs, usse_plan_interp;
+static unsigned plan_loc(int bank, int num) {
+	switch (bank) {
+	case BK_TEMP: return (unsigned)num % 160u;
+	case BK_PA: return 160u + (unsigned)num % 160u;
+	case BK_O: return 320u + (unsigned)num % 160u;
+	case BK_SA: return P_SA + (unsigned)num % 256u;
+	default: return P_NONE;
+	}
+}
+static inline uint32_t *plan_word(UsseInst *t, UsseDraw *d, unsigned l) { return l < P_SA ? &((UWord *)t)[l].u : &d->sa[l - P_SA].u; }
+/* one VPCK as word moves; 0: not a form the plan has (nothing is added) */
+static int plan_vpck(Ctx *cx, const UOp *op, POp *out, int *pn) {
+	const int st = op->s1.type, dt = op->dst.type, f32s = st == TY_F32;
+	const int word32 = (st == TY_F32 || st == TY_U32 || st == TY_S32) && (dt == TY_F32 || dt == TY_U32 || dt == TY_S32);
+	const int is_float = st == TY_F32 || st == TY_F16 || st == TY_C10 || dt == TY_F32 || dt == TY_F16 || dt == TY_C10;
+	int kind;
+	if (op->sub) return 0;
+	if (word32 && (!is_float || (st == TY_F32 && dt == TY_F32))) kind = P_MOV;
+	else if (st == TY_F16 && dt == TY_F32) kind = P_H2F;
+	else if (st == TY_F32 && dt == TY_F16) kind = P_F2H;
+	else if (st == TY_F16 && dt == TY_F16) kind = P_H2H;
+	else return 0;
+	int mult[4]; get_mult(op, mult);
+	int n = *pn;
+	for (int r = 0; r < op->reps; r++) {
+		const int off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, r, mult), off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, r, mult);
+		const int offd = slot_offset(cx, op->repmode, op->dst.bank, 3, r, mult);
+		const int wide = f32s && (op->s1.bank == BK_FPI ||
+		           (op->s1.bank == op->s2.bank && op->s1.num == op->s2.num && off1 == off2 &&
+		            op->s1.swiz[0] == 0 && op->s1.swiz[1] == 1 && op->s1.swiz[2] == 2 && op->s1.swiz[3] == 3 &&
+		            (op->mask == 1 || op->mask == 3 || op->mask == 7 || op->mask == 15)));
+		unsigned written[4]; int nw = 0;
+		for (int c = 0; c < 4; c++) if (op->mask & (1 << c)) {
+			const int sel = op->s1.swiz[c] & 3;
+			const UOperand *src = &op->s1; int off = off1, widx, lane = 0;
+			if (f32s && (wide || sel < 2)) widx = sel;
+			else if (!f32s) { if (st == TY_F16) { widx = sel / 2; lane = sel & 1; } else widx = sel; }   /* (else U32/S32: a word each) */
+			else { if (op->s2.type != TY_F32) return 0; src = &op->s2; off = off2; widx = sel - 2; }
+			POp q; memset(&q, 0, sizeof q);
+			q.kind = (uint8_t)kind; q.ssh = (uint8_t)(16 * lane);
+			if (src->bank == BK_FPCONST || src->bank == BK_IMM) {
+				uint32_t v = vpck_src_word(cx, src, off, widx);
+				if (kind == P_H2F) { float f = half_to_float((uint16_t)(v >> q.ssh)); memcpy(&v, &f, 4); q.kind = P_CONST; }
+				else if (kind == P_MOV) q.kind = P_CONST;
+				else return 0;
+				q.imm = v; q.a = P_NONE;
+			} else {
+				const unsigned a = plan_loc(src->bank, (int)src->num + off + widx);
+				if (a == P_NONE) return 0;
+				for (int k = 0; k < nw; k++) if (written[k] == a) return 0;   /* (reads a word this repeat already wrote: the interpreter) */
+				q.a = (uint16_t)a;
+			}
+			const int f16d = dt == TY_F16;
+			const unsigned dst = plan_loc(op->dst.bank, (int)op->dst.num + offd + (f16d ? c / 2 : c));
+			if (dst == P_NONE || n >= PLAN_MAX) return 0;
+			q.dst = (uint16_t)dst; q.dsh = (uint8_t)(f16d ? 16 * (c & 1) : 0);
+			written[nw++] = dst;
+			out[n++] = q;
+		}
+	}
+	*pn = n;
+	return 1;
+}
+/* an address operand of LDST: a plain 32-bit register (*loc) or a constant (added to *k) */
+static int plan_addr(Ctx *cx, const UOperand *o, int off, uint16_t *loc, uint32_t *k) {
+	*loc = P_NONE;
+	if (o->swiz[0] >= 4 || o->bank == BK_IMM || o->bank == BK_FPCONST) { *k += read_i32(cx, o, off, 0); return 1; }
+	if (o->negabs || o->swiz[0] != 0 || (o->type != TY_U32 && o->type != TY_S32 && o->type != TY_F32)) return 0;
+	const unsigned l = plan_loc(o->bank, (int)o->num + off);
+	if (l == P_NONE) return 0;
+	*loc = (uint16_t)l; return 1;
+}
+static int plan_ldst(Ctx *cx, const UOp *op, POp *out, int *pn) {
+	static const int unit[4] = {1, 1, 1, 1};
+	const int elemsz = op->args[3];
+	if (op->sub2 || elemsz != 4 || !op->reps || *pn >= PLAN_MAX) return 0;
+	const int off0 = slot_offset(cx, op->repmode, op->s0.bank, 0, 0, unit), off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, 0, unit);
+	const int off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, 0, unit);
+	const unsigned dst = plan_loc(op->dst.bank, op->dst.num), last = plan_loc(op->dst.bank, op->dst.num + op->reps - 1);
+	if (dst == P_NONE || last != dst + op->reps - 1u) return 0;
+	POp q; memset(&q, 0, sizeof q);
+	q.kind = P_LD; q.dst = (uint16_t)dst; q.count = op->reps; q.imm = op->args[0] ? 0u : 4u;
+	uint32_t base = 0;
+	if (!plan_addr(cx, &op->s0, off0, &q.a, &base) || q.a == P_NONE) return 0;
+	if (op->s1.bank == BK_IMM) { q.b = P_NONE; q.imm += (uint32_t)((int32_t)op->s1.num * elemsz); }
+	else { if (!plan_addr(cx, &op->s1, off1, &q.b, &q.imm)) return 0; q.imm -= 0x10000u; }
+	if (!plan_addr(cx, &op->s2, off2, &q.c, &q.imm)) return 0;
+	out[(*pn)++] = q;
+	return 1;
+}
+static SecPlan *sec_plan_build(const UsseProgram *p) {
+	static int on = -1; if (on < 0) { const char *e = getenv("RECOMP_USSE_PLAN"); on = !(e && *e == '0'); }
+	if (!on || p->sec_entry >= 0) return &sec_plan_none;
+	POp tmp[PLAN_MAX]; int n = 0;
+	Ctx cx; memset(&cx, 0, sizeof cx);
+	for (int s = 0; s < 4; s++) for (int r = 0; r <= 16; r++) cx.inc[s][r] = (int8_t)r;
+	for (int pc = 0; pc < p->nsec; pc++) {
+		const UOp *op = &p->sec[pc];
+		if (op->op == OP_NOP) continue;
+		if (op->op == OP_BR || op->op == OP_SMLSI || op->op == OP_SMBO || op->op == OP_KILL) return &sec_plan_none;
+		const int before = n;
+		cx.cur_rep = 0; cx.nst = 0;
+		if (!op->pred_kind && op->op == OP_VPCK && plan_vpck(&cx, op, tmp, &n)) continue;
+		cx.cur_rep = 0;
+		if (!op->pred_kind && op->op == OP_LDST && plan_ldst(&cx, op, tmp, &n)) continue;
+		n = before;
+		if (n >= PLAN_MAX) return &sec_plan_none;
+		memset(&tmp[n], 0, sizeof tmp[n]); tmp[n].kind = P_INTERP; tmp[n].op = op; n++;
+	}
+	SecPlan *pl = malloc(sizeof *pl + (size_t)n * sizeof(POp));
+	if (!pl) return &sec_plan_none;
+	pl->n = n; memcpy(pl->op, tmp, (size_t)n * sizeof(POp));
+	return pl;
+}
+static void sec_plan_run(const SecPlan *pl, UsseInst *t, UsseDraw *d) {
+	Ctx cx; int have_cx = 0;
+	usse_plan_runs++;
+	for (int i = 0; i < pl->n; i++) {
+		const POp *q = &pl->op[i];
+		switch (q->kind) {
+		case P_MOV: *plan_word(t, d, q->dst) = *plan_word(t, d, q->a); break;
+		case P_CONST: {
+			uint32_t *w = plan_word(t, d, q->dst);
+			*w = q->imm; break;
+		}
+		case P_H2F: { const float f = half_to_float((uint16_t)(*plan_word(t, d, q->a) >> q->ssh)); memcpy(plan_word(t, d, q->dst), &f, 4); break; }
+		case P_F2H: case P_H2H: {
+			float f;
+			if (q->kind == P_F2H) memcpy(&f, plan_word(t, d, q->a), 4);
+			else f = half_to_float((uint16_t)(*plan_word(t, d, q->a) >> q->ssh));
+			uint32_t *w = plan_word(t, d, q->dst);
+			*w = (*w & ~(0xFFFFu << q->dsh)) | ((uint32_t)float_to_half(f) << q->dsh); break;
+		}
+		case P_LD: {
+			uint32_t addr = *plan_word(t, d, q->a) + q->imm;
+			if (q->b != P_NONE) addr += *plan_word(t, d, q->b);
+			if (q->c != P_NONE) addr += *plan_word(t, d, q->c);
+			uint32_t *w = plan_word(t, d, q->dst);
+			for (int k = 0; k < q->count; k++) w[k] = RD32(addr + 4u * (uint32_t)k);
+			if (addr < usse_ldst_lo) usse_ldst_lo = addr; if (addr + 4u * q->count > usse_ldst_hi) usse_ldst_hi = addr + 4u * q->count;
+			break;
+		}
+		default: {
+			if (!have_cx) {
+				have_cx = 1; cx.t = t; cx.d = d; cx.secondary = 1; cx.texctx = 0; cx.texfn = 0;
+				for (int s = 0; s < 4; s++) for (int r = 0; r <= 16; r++) cx.inc[s][r] = (int8_t)r;
+			}
+			usse_plan_interp++;
+			cx.staging = 1; cx.cur_rep = 0; cx.nst = 0;
+			if (pred_true(&cx, q->op)) exec_instruction(&cx, q->op);
+			stage_commit(&cx); cx.staging = 0;
+		}
+		}
+	}
+}
 void usse_run_secondary(const UsseProgram *p, UsseInst *inst, UsseDraw *d) {
+	if (usse_fast_on()) {
+		SecPlan *pl = p->plan;
+		if (!pl) ((UsseProgram *)p)->plan = pl = sec_plan_build(p);
+		if (pl != &sec_plan_none) { sec_plan_run(pl, inst, d); return; }
+	}
 	Ctx cx; cx.t = inst; cx.d = d; cx.secondary = 1; cx.texctx = 0; cx.texfn = 0;
 	cx.staging = 0; cx.cur_rep = 0; cx.nst = 0;   /* (inc: run_program; st: written before it is read) */
 	run_program(&cx, p->sec, p->nsec, p->sec_entry);
@@ -1789,7 +1963,7 @@ int usse_program_pa_words(const UsseProgram *p) { return p->pa_words; }
 uint32_t usse_float_to_lane(float v, int type) { return float_to_lane(v, type); }   /* the interpreter's own conversion, for gfx_soft.c's direct vertex packer */
 /* the decode itself, into p (usse_get's tables, or usse_decode_uncached's own) */
 static void decode_program(UsseProgram *p, uint32_t prog_addr, uint32_t hash, uint32_t size) {
-	p->hash = hash; p->size = size; p->supported = 1; p->additive = 0;   /* (new bytes at a known address: decided again) */
+	p->hash = hash; p->size = size; p->supported = 1; p->additive = 0; p->plan = 0;   /* (new bytes at a known address: decided again) */
 	p->cont_mask = 0;
 	for (int c = 0; c < 20; c++) { int base = 0, sz = 0; if (find_container(prog_addr, c, &base, &sz)) { p->cont_base[c] = base; p->cont_size[c] = sz; if (c <= 14 && base >= 0 && sz > 0) p->cont_mask |= 1u << c; } else p->cont_base[c] = p->cont_size[c] = -1; }
 	{	const int c19base = p->cont_base[19] < 0 ? 0 : p->cont_base[19];
