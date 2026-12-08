@@ -1,0 +1,26 @@
+# Metal Gear Solid HD Collection (PCSE00020), Metal Gear Solid 3 (MGS3.self): started from the pack packs.py generate made,
+# then edited by hand. Experimental: no hooks.
+NAME = "Metal Gear Solid HD Collection"
+TIER = "experimental"
+ELF = "MGS3.self.elf"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libscemp4"   # libscemp4: MGS3.self imports SceMp4 for its movies (without it the first movie hung on a black screen)
+
+[versions."1.00"]
+sha256 = "e9e0daa99ce5056d5a99e66c047b00ee86d7a1979d6d11400fd87cf9a88863af"
+status = "supported"
+
+# The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSE00020 show|launch|build|push. Not checked on the console yet.
+# The settings start from God of War 1's. NATIV_GX2_FETCH_SYNC=1: framebuffer reads flushed from the colour cache (P4G's text)
+[wiiu]
+APP = "mgs3"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+# On the console (2026-12-08): WIN_KB=8, as faces stretched with 2 KB windows. Memory: the video decoder's ~26 MB set aside
+# at the start (the cinematics with video need it), paid for with smaller guard zones; the game's own memory stays the same.
+# On the console (2026-12-08): WIN_KB=8, as faces stretched with 2 KB windows. Memory: the video decoder's ~26 MB set aside
+# at the start (the cinematics with video need it), paid for with smaller guard zones; the game's own memory stays the same.
+# ARENA_MB=56: in the jungle (~2100 draws a frame) the 40 MB arena made the graphics thread wait ~16 ms a frame. VFETCH
+# stays off: only 8% of the draws could use it, and it was slower.
+# NATIV_GX2_SCALE=768:640: the 3D pass (768x480) drawn at 640x400. Jungle: the GPU wait goes (2026-12-08); the user likes it on the GamePad
+RUN_ENV = "NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=8 NATIV_GX2_FETCH_SYNC=1 NATIV_CORE_OTHER=012 NATIV_WIIU_HOST_MB=268 NATIV_GX2_ARENA_MB=56 NATIV_WIIU_GUARD_MB=2 NATIV_H264_RESERVE=1 NATIV_GX2_SCALE=768:640"

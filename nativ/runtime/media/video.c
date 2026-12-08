@@ -255,6 +255,27 @@ static void *wiiu_alloc_seg_mem(uint32_t size) {
 	for (int i = 0; i < 4; i++) if (bad[i]) MEMFreeToDefaultHeap(bad[i]);
 	return good;
 }
+/* NATIV_H264_RESERVE=1 (2026-12-08): the memory of one 960x544 decoder taken at the start and kept. The decoder wants ~26 MB
+ * in one block, which a heap a game has been running in no longer has (MGS3's second cinematic: the decoder failed, a black
+ * screen and then the game waiting for its video thread for ever) */
+static void *res_mem, *res_frame; static uint32_t res_mem_sz, res_frame_sz; static int res_used;
+static uint32_t frame_buf_size(int32_t mw, int32_t mh) { return ((uint32_t)mw + 255u) * ((uint32_t)mh + 63u) * 3u / 2u + 0x1000u; }
+void wiiu_h264_reserve(void) {
+	const char *e = getenv("NATIV_H264_RESERVE");
+	uint32_t req = 0;
+	if (!e || *e != '1' || H264DECMemoryRequirement(100, 32, 960, 544, &req) != H264_ERROR_OK || !req) return;
+	res_mem = wiiu_alloc_seg_mem(req); res_frame = wiiu_alloc_seg_mem(frame_buf_size(960, 544));
+	if (res_mem && res_frame) { res_mem_sz = req; res_frame_sz = frame_buf_size(960, 544); fprintf(stderr, "video: %u KB set aside for the H.264 decoder\n", (req + res_frame_sz) >> 10); return; }
+	if (res_mem) MEMFreeToDefaultHeap(res_mem);
+	if (res_frame) MEMFreeToDefaultHeap(res_frame);
+	res_mem = res_frame = 0;
+	fprintf(stderr, "video: no room to set the H.264 decoder's memory aside\n");
+}
+static void wiiu_dec_free(Dec *d) {
+	if (d->h264_mem && d->h264_mem == res_mem) { res_used = 0; return; }
+	if (d->h264_mem) MEMFreeToDefaultHeap(d->h264_mem);
+	if (d->frame_buf) MEMFreeToDefaultHeap(d->frame_buf);
+}
 static void wiiu_on_output(H264DecodeOutput *out) {
 	if (!out || out->frameCount <= 0 || !out->decodeResults) return;
 	Dec *d = 0;
@@ -427,13 +448,16 @@ static void h_avcdec_create(Cpu *c) {   /* (codec, SceAvcdecCtrl *, const SceAvc
 	if (k < 0) { pthread_mutex_unlock(&decs_mx); RET(SCE_AVCDEC_ERROR_OUT_OF_MEMORY); return; }
 	Dec *d = &decs[k];
 	memset(d, 0, sizeof *d);
-	d->h264_mem = wiiu_alloc_seg_mem(req);
-	d->frame_buf_sz = ((uint32_t)mw + 255u) * ((uint32_t)mh + 63u) * 3u / 2u + 0x1000u;
-	d->frame_buf = wiiu_alloc_seg_mem(d->frame_buf_sz);
+	d->frame_buf_sz = frame_buf_size(mw, mh);
+	if (res_mem && !res_used && req <= res_mem_sz && d->frame_buf_sz <= res_frame_sz) {
+		res_used = 1; d->h264_mem = res_mem; d->frame_buf = res_frame;
+	} else {
+		d->h264_mem = wiiu_alloc_seg_mem(req);
+		d->frame_buf = wiiu_alloc_seg_mem(d->frame_buf_sz);
+	}
 	if (!d->h264_mem || !d->frame_buf) {
 		fprintf(stderr, "video: wiiu h264 OOM req=%u fbsz=%u\n", req, d->frame_buf_sz);
-		if (d->h264_mem) MEMFreeToDefaultHeap(d->h264_mem);
-		if (d->frame_buf) MEMFreeToDefaultHeap(d->frame_buf);
+		wiiu_dec_free(d);
 		memset(d, 0, sizeof *d);
 		pthread_mutex_unlock(&decs_mx); RET(SCE_AVCDEC_ERROR_OUT_OF_MEMORY); return;
 	}
@@ -449,7 +473,7 @@ static void h_avcdec_create(Cpu *c) {   /* (codec, SceAvcdecCtrl *, const SceAvc
 	if (err != H264_ERROR_OK) {
 		fprintf(stderr, "video: wiiu h264 %s failed: %#x (mem=%p req=%u)\n", step, err, d->h264_mem, req);
 		H264DECClose(d->h264_mem);
-		MEMFreeToDefaultHeap(d->h264_mem); MEMFreeToDefaultHeap(d->frame_buf);
+		wiiu_dec_free(d);
 		memset(d, 0, sizeof *d);
 		pthread_mutex_unlock(&decs_mx); RET(SCE_VIDEODEC_ERROR_INITIALIZE); return;
 	}
@@ -482,8 +506,7 @@ static void h_avcdec_delete(Cpu *c) {
 	if (video_log()) fprintf(stderr, "video: wiiu h264 decoder %d deleted after %llu access units, %llu pictures\n", (int)(d - decs), (unsigned long long)d->aus, (unsigned long long)d->pics);
 	H264DECEnd(d->h264_mem);
 	H264DECClose(d->h264_mem);
-	MEMFreeToDefaultHeap(d->h264_mem);
-	MEMFreeToDefaultHeap(d->frame_buf);
+	wiiu_dec_free(d);
 	for (int i = 0; i < 8; i++) free(d->ring[i].nv12);
 	free(d->buf);
 	pthread_mutex_destroy(&d->mx);

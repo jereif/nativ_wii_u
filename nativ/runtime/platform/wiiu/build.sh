@@ -134,6 +134,19 @@ if [ "${NATIV_SHADER_RPL:-0}" = 1 ]; then
 	"$ELF2RPL" --rpl "${RPL%.rpl}.elf" "$RPL"
 	echo "built $RPL"
 fi
-"$CXX" $ARCH $LTOL $WRAP -specs="$DEVKITPRO/wut/share/wut.specs" "$OBJ"/rt/*.o "$OBJ"/zlib/*.o "$OBJ"/at9/*.o "$OBJ"/faad2/*.o "$OBJ"/game/*.o $PACKOBJS $SHADERLIBS -L"$DKP_POSIX/wut/lib" -lwut -lstdc++ -lm -o "${OUT%.rpx}.elf"
+# NATIV_BIG_TEXT=1 (2026-12-08): code over 32 MiB. ld adds a long-branch stub after an input section when a call can't reach,
+# and the start-up's __init is made of such sections: the stub for __do_global_ctors_aux landed in the middle of it, and the
+# constructors ran again and again ("Abort called" before main). wut's linker script, with .init, .fini and the C runtime's
+# own code first in .text, so no stub is needed there
+WUTSPECS="$DEVKITPRO/wut/share/wut.specs"
+if [ "${NATIV_BIG_TEXT:-0}" = 1 ]; then
+	awk '/KEEP \(\*\(SORT_NONE\(\.fini\)\)\)/ { next } { print } /KEEP \(\*\(SORT_NONE\(\.init\)\)\)/ { print "      KEEP (*(SORT_NONE(.fini)))"; print "      *crtbegin.o(.text .text.*) *crtbegin?.o(.text .text.*)"; print "      *crtend.o(.text .text.*) *crtend?.o(.text .text.*)" }' "$DEVKITPRO/wut/share/wut.ld" > "$OBJ/wut_big.ld"
+	sed "s#%:getenv(DEVKITPRO /wut/share/wut.ld)#$(cygpath -m "$OBJ/wut_big.ld")#" "$DEVKITPRO/wut/share/wut.specs" > "$OBJ/wut_big.specs"
+	grep -q 'crtend' "$OBJ/wut_big.ld" && grep -q 'wut_big.ld' "$OBJ/wut_big.specs" || { echo "NATIV_BIG_TEXT: wut's linker files aren't as expected"; exit 1; }
+	WUTSPECS="$OBJ/wut_big.specs"
+fi
+# (the link-time optimiser's parts in parallel need a make: without one they ran one at a time, ~30 min for a big game)
+if [ -z "${MAKE:-}" ] && [ -x "$ROOT/toolchain/llvm-mingw/bin/mingw32-make.exe" ]; then export MAKE="$(cygpath -m "$ROOT/toolchain/llvm-mingw/bin/mingw32-make.exe")"; fi
+"$CXX" $ARCH $LTOL $WRAP -specs="$WUTSPECS" "$OBJ"/rt/*.o "$OBJ"/zlib/*.o "$OBJ"/at9/*.o "$OBJ"/faad2/*.o "$OBJ"/game/*.o $PACKOBJS $SHADERLIBS -L"$DKP_POSIX/wut/lib" -lwut -lstdc++ -lm -o "${OUT%.rpx}.elf"
 "$ELF2RPL" "${OUT%.rpx}.elf" "$OUT"
 echo "built $OUT"

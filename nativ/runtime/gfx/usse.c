@@ -1014,7 +1014,55 @@ static uint32_t vpck_src_word(Ctx *cx, const UOperand *o, int off, int widx) {
 	if (o->bank == BK_IMM) return (uint32_t)o->num;
 	return bank_read_raw(cx, o->bank, (int)o->num + off + widx);
 }
+/* (2026-12-08) VPCK is ~45% of the secondary programs' instructions in MGS3 (~3,700 runs a frame, 16-17 ms). The same reads and
+ * conversions as the generic path, a repeat's results kept in four words and written after all are read (what the staging gives),
+ * the destination's address resolved once. Checked against the generic path by gfx_gx2.c's sec_run; RECOMP_USSE_FAST=0: off */
+static void exec_vpck_fast(Ctx *cx, const UOp *op) {
+	int mult[4]; get_mult(op, mult);
+	const int st = op->s1.type, dt = op->dst.type;
+	const int src_f32 = (st == TY_F32);
+	const int is_src_float = (st == TY_F16 || st == TY_F32 || st == TY_C10);
+	const int is_dst_float = (dt == TY_F16 || dt == TY_F32 || dt == TY_C10);
+	const int widened_src = op->s1.bank == BK_FPI && st == TY_F16;
+	/* 0 raw bits; 1 F16 -> F32; 2 F32 -> F16; 3 the generic conversions */
+	const int conv = op->sub ? 3 : (!is_src_float && !is_dst_float) || (st == TY_F32 && dt == TY_F32) ? 0 : st == TY_F16 && dt == TY_F32 ? 1 : st == TY_F32 && dt == TY_F16 ? 2 : 3;
+	const int lpw1 = lanes_per_word(st), lpw2 = lanes_per_word(op->s2.type), lpwd = lanes_per_word(dt);
+	for (int r = 0; r < op->reps; r++) {
+		const int off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, r, mult), off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, r, mult);
+		const int offd = slot_offset(cx, op->repmode, op->dst.bank, 3, r, mult);
+		const int wide = src_f32 && (op->s1.bank == BK_FPI ||
+		           (op->s1.bank == op->s2.bank && op->s1.num == op->s2.num && off1 == off2 &&
+		            op->s1.swiz[0] == 0 && op->s1.swiz[1] == 1 && op->s1.swiz[2] == 2 && op->s1.swiz[3] == 3 &&
+		            (op->mask == 1 || op->mask == 3 || op->mask == 7 || op->mask == 15)));
+		uint32_t out[4];
+		for (int c = 0; c < 4; c++) if (op->mask & (1 << c)) {
+			const int sel = op->s1.swiz[c] & 3; uint32_t rawv;
+			if (widened_src) { float f; uint32_t raw = vpck_src_word(cx, &op->s1, off1, sel); memcpy(&f, &raw, 4); rawv = float_to_lane(f, TY_F16); }
+			else if (src_f32 && (wide || sel < 2)) rawv = vpck_src_word(cx, &op->s1, off1, sel);
+			else if (!src_f32) rawv = extract_lane(vpck_src_word(cx, &op->s1, off1, sel / lpw1), st, sel % lpw1);
+			else rawv = extract_lane(vpck_src_word(cx, &op->s2, off2, (sel - 2) / lpw2), op->s2.type, (sel - 2) % lpw2);
+			if (conv == 0) out[c] = rawv;
+			else if (conv == 1) { float f = half_to_float((uint16_t)rawv); memcpy(&out[c], &f, 4); }
+			else if (conv == 2) { float f; memcpy(&f, &rawv, 4); out[c] = float_to_half(f); }
+			else if (op->sub) out[c] = float_to_lane_norm(lane_to_float_norm(rawv, st), dt);
+			else { float fv = lane_to_float(rawv, st); out[c] = is_dst_float ? float_to_lane(fv, dt) : (uint32_t)(int32_t)fv; }
+		}
+		const Addr a = resolve_addr(cx, &op->dst, offd);
+		if (a.kind != 0) continue;
+		if (a.bank == BK_FPI && dt == TY_F16) {
+			for (int c = 0; c < 4; c++) if (op->mask & (1 << c)) { float f = half_to_float((uint16_t)out[c]); uint32_t bits; memcpy(&bits, &f, 4); bank_write_raw(cx, a.bank, a.base + c, bits); }
+		} else if (lpwd == 1) {
+			for (int c = 0; c < 4; c++) if (op->mask & (1 << c)) bank_write_raw(cx, a.bank, a.base + c, out[c]);
+		} else {
+			for (int c = 0; c < 4; c++) if (op->mask & (1 << c)) {
+				const int word = a.base + c / lpwd;
+				bank_write_raw(cx, a.bank, word, insert_lane(bank_read_raw(cx, a.bank, word), dt, c % lpwd, out[c]));
+			}
+		}
+	}
+}
 static void exec_vpck(Ctx *cx, const UOp *op) {
+	if (usse_fast_on()) { exec_vpck_fast(cx, op); return; }
 	int mult[4]; get_mult(op, mult);
 	int src_f32 = (op->s1.type == TY_F32);
 	int is_src_float = (op->s1.type == TY_F16 || op->s1.type == TY_F32 || op->s1.type == TY_C10);
@@ -1320,21 +1368,36 @@ static void exec_smp(Ctx *cx, const UOp *op) {
 	for (int c = 0; c < 4; c++) if (op->mask & (1 << c)) write_f32(cx, &d, 0, c, out[c]);
 }
 uint32_t usse_ldst_lo = 0xFFFFFFFFu, usse_ldst_hi;   /* (diagnosis) the lowest and highest address a load read since the caller reset them */
+/* read_i32's answer for a plain 32-bit register (temp, PA, SA; component x, no negate), without its address resolution */
+static inline uint32_t ldst_word(Ctx *cx, const UOperand *o, int off, int fast) {
+	if (fast && !o->negabs && o->swiz[0] == 0 && (o->type == TY_U32 || o->type == TY_S32 || o->type == TY_F32)) {
+		if (o->bank == BK_SA) return cx->d->sa[(unsigned)((int)o->num + off) % 256].u;
+		if (o->bank == BK_TEMP) return cx->t->r[(unsigned)((int)o->num + off) % 160].u;
+		if (o->bank == BK_PA) return cx->t->pa[(unsigned)((int)o->num + off) % 160].u;
+	}
+	return read_i32(cx, o, off, 0);
+}
 static void exec_ldst(Ctx *cx, const UOp *op) {
+	const int fast = usse_fast_on();
 	int elemsz = op->args[3], is_store = op->sub2;
 	static const int unit[4] = {1, 1, 1, 1};
 	for (int r = 0; r < op->reps; r++) {
 		int off0 = slot_offset(cx, op->repmode, op->s0.bank, 0, r, unit), off1 = slot_offset(cx, op->repmode, op->s1.bank, 1, r, unit);
 		int off2 = slot_offset(cx, op->repmode, op->s2.bank, 2, r, unit), offd = slot_offset(cx, op->repmode, op->dst.bank, 3, r, unit);
-		uint32_t base = read_i32(cx, &op->s0, off0, 0);
-		int32_t off = op->s1.bank == BK_IMM ? (int32_t)op->s1.num * elemsz : (int32_t)read_i32(cx, &op->s1, off1, 0) - 0x10000;
+		uint32_t base = ldst_word(cx, &op->s0, off0, fast);
+		int32_t off = op->s1.bank == BK_IMM ? (int32_t)op->s1.num * elemsz : (int32_t)ldst_word(cx, &op->s1, off1, fast) - 0x10000;
 		if (!op->args[0]) off += 4;
 		if (!is_store) {
 			/* a load's repeat count is the number of CONSECUTIVE elements fetched from the one
 			 * address into consecutive destination words (mask_count+1), not a repeated fetch of
 			 * the same word: Unit 13's skinned characters read every bone-matrix row as its first
 			 * element repeated, and their G-buffer light colour as (R,R,R,R) */
-			uint32_t addr = base + (uint32_t)off + read_i32(cx, &op->s2, off2, 0);
+			uint32_t addr = base + (uint32_t)off + ldst_word(cx, &op->s2, off2, fast);
+			if (fast && elemsz == 4 && op->reps > 0) {
+				for (int i = 0; i < op->reps; i++) bank_write_raw(cx, op->dst.bank, op->dst.num + i, RD32(addr + (uint32_t)(i * 4)));
+				if (addr < usse_ldst_lo) usse_ldst_lo = addr; if (addr + (uint32_t)op->reps * 4 > usse_ldst_hi) usse_ldst_hi = addr + (uint32_t)op->reps * 4;
+				break;
+			}
 			for (int i = 0; i < op->reps; i++) {
 				uint32_t a = addr + (uint32_t)(i * elemsz);
 				uint32_t v = elemsz == 4 ? RD32(a) : elemsz == 2 ? RD16(a) : RD8(a);
@@ -1517,7 +1580,10 @@ int usse_program_entry(const UsseProgram *p, int secondary) { return secondary ?
 static const char *opname(int op);
 uint32_t usse_sec_ops[32], usse_sec_instr;   /* (NATIV_PROF, gfx_gx2.c) the secondary programs' instructions run, by opcode */
 static void run_program(Ctx *cx, const UOp *code, int n, int entry) {
-	for (int s = 0; s < 4; s++) for (int r = 0; r <= 16; r++) cx->inc[s][r] = (int8_t)r;
+#define INC_ROW {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	static const int8_t inc_start[4][17] = {INC_ROW, INC_ROW, INC_ROW, INC_ROW};
+#undef INC_ROW
+	memcpy(cx->inc, inc_start, sizeof cx->inc);
 	int guard = 0, link = -1, last_ret = entry > 0 ? entry - 1 : -1;
 	for (int pc = entry > 0 ? entry : 0; pc < n && !cx->t->killed; ) {
 		const UOp *op = &code[pc];
@@ -1526,6 +1592,7 @@ static void run_program(Ctx *cx, const UOp *code, int n, int entry) {
 			if (link < 0) break;
 			pc = link; link = -1; continue;
 		}
+		if (op->op == OP_NOP) { pc++; continue; }   /* a quarter of the secondary programs' instructions: nothing to stage or commit */
 		if (op->op == OP_BR) {
 			if (pred_true(cx, op)) {
 				if (entry >= 0 && usse_is_call(op, pc, last_ret)) link = pc + 1;
@@ -1593,7 +1660,8 @@ static void run_program(Ctx *cx, const UOp *code, int n, int entry) {
 /* RECOMP_TRACE_DRAW (gfx_soft.c): the trace switched on for one draw's programs only */
 void usse_set_trace(int on) { g_trace_force = on; }
 void usse_run_secondary(const UsseProgram *p, UsseInst *inst, UsseDraw *d) {
-	Ctx cx = {0}; cx.t = inst; cx.d = d; cx.secondary = 1;
+	Ctx cx; cx.t = inst; cx.d = d; cx.secondary = 1; cx.texctx = 0; cx.texfn = 0;
+	cx.staging = 0; cx.cur_rep = 0; cx.nst = 0;   /* (inc: run_program; st: written before it is read) */
 	run_program(&cx, p->sec, p->nsec, p->sec_entry);
 }
 void usse_run_primary(const UsseProgram *p, UsseInst *inst, UsseDraw *d, void *texctx, UsseTexFn texfn) {

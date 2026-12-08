@@ -38,7 +38,9 @@ uint8_t *recomp_mem;
 /* (rt.h RECOMP_WIIU_BOUNDS) the window's size, and where a guest access outside it goes: a sink of 1 MiB, and the log
  * says the address and the host code that made it (addr2line on the build's .elf: the game's function), once a site */
 uint32_t recomp_win_size = 0xffffffffu;
-#define WIIU_GUARD (16u << 20)
+/* each zone's size: NATIV_WIIU_GUARD_MB (an even number, 2 or more; default 16). A game short of memory takes less (MGS3) */
+static uint32_t wiiu_guard = 16u << 20;
+#define WIIU_GUARD wiiu_guard
 #define WIIU_GUARD_BYTE 0xa5
 static uint8_t *guard_lo, *guard_hi;
 /* (stubs.c's watch thread, once a second) 2 MiB of the guard zones checked a call, all of them every 16 s: a byte that isn't
@@ -143,6 +145,9 @@ static uint32_t guest_heap = 0, guest_heap_end = 0;
 #define GUEST_HEAP guest_heap
 #define GUEST_HEAP_END guest_heap_end
 static uint32_t heap_top;
+/* (2026-12-08) the largest hole between two images, below the heap (MGS3: ~79 MB between the program's data and its
+ * modules at 0x88000000): used once the heap is full, as MGS3 filled it when its gameplay started */
+static uint32_t gap_lo, gap_top, gap_end;
 #endif
 /* the guest memory in use: the loaded images' segments and the heap so far (gfx_capture.c snapshots these) */
 static uint32_t seg_lo[64], seg_hi[64]; static int nseg;
@@ -154,6 +159,9 @@ int guest_mem_ranges(uint32_t lo[], uint32_t hi[], int max) {
 	int n = 0;
 	for (int i = 0; i < nseg && n < max - 1; i++) { lo[n] = seg_lo[i]; hi[n] = seg_hi[i]; n++; }
 	lo[n] = GUEST_HEAP; hi[n] = heap_top; n++;
+#ifdef __WIIU__
+	if (gap_top > gap_lo && n < max) { lo[n] = gap_lo; hi[n] = gap_top; n++; }
+#endif
 	return n;
 }
 static void heap_exhausted(uint32_t size);   /* (below: the import that asked, and every thread's last) */
@@ -161,7 +169,17 @@ uint32_t guest_alloc(uint32_t size, uint32_t align) {
 	if (align < 16) align = 16;
 	pthread_mutex_lock(&host_lock);
 	uint32_t a = (heap_top + align - 1) & ~(align - 1);
-	if (a + size > GUEST_HEAP_END || a + size < a) heap_exhausted(size);
+	if (a + size > GUEST_HEAP_END || a + size < a) {
+#ifdef __WIIU__
+		const uint32_t g = (gap_top + align - 1) & ~(align - 1);
+		if (g >= gap_top && g <= gap_end && size <= gap_end - g) {
+			gap_top = g + size;
+			pthread_mutex_unlock(&host_lock);
+			return g;
+		}
+#endif
+		heap_exhausted(size);
+	}
 	heap_top = a + size;
 	pthread_mutex_unlock(&host_lock);
 	return a;
@@ -1110,6 +1128,8 @@ int main(int argc, char **argv) {
 	if (!recomp_mem) { fprintf(stderr, "can't reserve the 4 GiB guest address space\n"); return 1; }
 #else
 	{	extern uint32_t plat_wiiu_window_size(void);
+		const char *gm = getenv("NATIV_WIIU_GUARD_MB");
+		if (gm && atoi(gm) >= 2 && atoi(gm) <= 64) wiiu_guard = (uint32_t)(atoi(gm) & ~1) << 20;
 		const uint32_t whole = plat_wiiu_window_size();
 		uint8_t *all = whole > 2 * WIIU_GUARD + (64u << 20) ? plat_reserve(whole) : 0;
 		if (!all) { fprintf(stderr, "can't reserve the guest window\n"); return 1; }
@@ -1125,6 +1145,7 @@ int main(int argc, char **argv) {
 		stray_sink = (uint8_t *)malloc((1u << 20) + 4096); if (stray_sink) memset(stray_sink, 0, (1u << 20) + 4096);
 		recomp_win_size = w;
 		fprintf(stderr, "wiiu: guest window %#x-%#x (%u MiB) at host %p\n", WIIU_WINDOW_BASE, guest_heap_end, w >> 20, (void *)block);
+		{ extern void wiiu_h264_reserve(void); wiiu_h264_reserve(); }
 	}
 #endif
 	load_image(argv[1]);
@@ -1137,6 +1158,18 @@ int main(int argc, char **argv) {
 		uint32_t top = WIIU_WINDOW_BASE;
 		for (int i = 0; i < nseg; i++) if (seg_hi[i] > top) top = seg_hi[i];
 		guest_heap = heap_top = (top + 0xfffffu) & ~0xfffffu;
+		for (int i = 0; i < nseg; i++) {   /* from each segment's end to the next segment above it */
+			const uint32_t from = (seg_hi[i] + 0xfffffu) & ~0xfffffu;
+			uint32_t to = 0;
+			for (int k = 0; k < nseg; k++) {
+				if (seg_lo[k] < seg_hi[i] && seg_hi[k] > seg_hi[i]) { to = 0; break; }   /* (inside another segment) */
+				if (seg_lo[k] >= seg_hi[i] && (!to || seg_lo[k] < to)) to = seg_lo[k];
+			}
+			to &= ~0xfffffu;
+			if (to > from && to - from >= (8u << 20) && to - from > gap_end - gap_lo) { gap_lo = from; gap_end = to; }
+		}
+		gap_top = gap_lo;
+		if (gap_end > gap_lo) fprintf(stderr, "wiiu: %u MiB between the images (%#x-%#x) for when the heap is full\n", (gap_end - gap_lo) >> 20, gap_lo, gap_end);
 		fprintf(stderr, "wiiu: guest heap %#x-%#x (%u MiB)\n", guest_heap, guest_heap_end, (guest_heap_end - guest_heap) >> 20);
 	}
 #endif

@@ -1797,8 +1797,16 @@ static void fiber_resume(Fiber *f, Thread *t, uint32_t arg) {   /* flock held: f
 	f->thread = t; f->run_arg = arg; f->state = F_RUNNING; t->fiber = f;
 	if (f->started) { f->go = 1; pthread_cond_broadcast(&f->cv); return; }
 	f->started = 1;
-	pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 16u << 20); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
-	pthread_t th; pthread_create(&th, &at, fiber_main, f);
+#ifdef __WIIU__
+	/* (2026-12-08: as the threads' in spawn. With 16 MiB each, MGS3's fibers took most of the host's memory, and one that
+	 * could not be started left every fiber parked for ever: the game stopped at the codec) */
+	const size_t stack = (getenv("RECOMP_HOST_STACK_KB") ? (size_t)atoi(getenv("RECOMP_HOST_STACK_KB")) : 2048u) << 10;
+#else
+	const size_t stack = 16u << 20;
+#endif
+	pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, stack); pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+	pthread_t th;
+	if (pthread_create(&th, &at, fiber_main, f)) fprintf(stderr, "fiber '%s': its host thread could not be started (no memory?)\n", f->name);
 }
 static void fiber_thread_exits(void) {   /* h_exit_thread on a fiber's host thread: the thread's own host thread, parked in h_fiber_run, ends too */
 	Fiber *f = cur_fiber;
