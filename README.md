@@ -22,6 +22,7 @@ All optimizations were benchmarked and verified on real console hardware using *
 | **God of War** (`PCSF00438-gow1`) | Playable | 17–30 fps |
 | **Persona 4 Golden** (`PCSE00120`) | Playable, slow in 3D | 30 fps menus, 11–26 fps in 3D |
 | **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Reaches gameplay, **not comfortable to play** | ~12 fps in the jungle |
+| **Mortal Kombat** (`PCSE00023`) | **Unstable**, pending fixes: fighters vanish during attacks, parts of stages missing or black, sound effects too high-pitched | 35–49 fps in fights |
 
 Only parts of each game have been played; none has been tested from start to finish.
 

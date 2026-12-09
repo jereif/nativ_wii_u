@@ -209,7 +209,7 @@ RT_THREAD_LOCAL(Last *, my_last, 0)
 static void summary_threads(void) {
 	fprintf(stderr, "== threads: last import call\n");
 	for (int i = 0; i < nlasts; i++)
-		fprintf(stderr, "  thread %d: %llu calls, last #%llu %s(%#x, %#x) from %#x%s\n", i, (unsigned long long)lasts[i].n,
+		fprintf(stderr, "  thread %d '%s': %llu calls, last #%llu %s(%#x, %#x) from %#x%s\n", i, lasts[i].tname ? lasts[i].tname : "?", (unsigned long long)lasts[i].n,
 		        (unsigned long long)lasts[i].at, lasts[i].name, lasts[i].r0, lasts[i].r1, lasts[i].lr, lasts[i].inside ? " (still in it)" : " (returned)");
 }
 #ifdef __WIIU__

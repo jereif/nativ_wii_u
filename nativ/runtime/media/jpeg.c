@@ -21,6 +21,9 @@
 #include "gfx.h"
 
 #define STB_IMAGE_IMPLEMENTATION
+#ifdef __WIIU__
+#define STBI_NO_THREAD_LOCALS   /* (elf2rpl has no TLS relocations) */
+#endif
 #define STBI_ONLY_JPEG
 #define STBI_ONLY_PNG   /* (and PNG: the overlay's input icons, overlay.cpp) */
 #define STBI_NO_STDIO
@@ -158,6 +161,54 @@ static void h_jpeg_decode_rgba(Cpu *c) {
 	RET((uint32_t)l.py << 16 | (uint32_t)l.pyh);
 }
 
+/* (2026-12-08, Mortal Kombat) (jpeg, size, output format -1 YCbCr / 0 RGBA / 4 BGRA, decodeMode, SceJpegOutputInfo *): the
+ * sizes the game allocates before decoding. {colorSpace, u16 width, u16 height, output size, temp size, coef size,
+ * pitch[4] {x, y}}, 0x34 bytes (vitasdk's psp2/jpeg.h; the values as Vita3K's, read for semantics only) */
+static void h_jpeg_output_info(Cpu *c) {
+	uint32_t jpeg = A0, size = A1, info = STK(0);
+	int format = (int)A2, mode = (int)A3, w, h, comp;
+	if (!jpeg || !size || !info) { RET(SCE_JPEG_ERROR_INVALID_POINTER); return; }
+	if (!stbi_info_from_memory(G(jpeg), (int)size, &w, &h, &comp)) { RET(SCE_JPEG_ERROR_DECODE_ERROR); return; }
+	Layout l; layout(w, h, jpeg_sampling(jpeg, size), mode, &l);
+	uint32_t ysz = (uint32_t)(l.py * l.pyh), csz = (uint32_t)(l.pc * l.pch), yuv = ysz + 2 * csz;
+	for (int k = 0; k < 13; k++) WR32(info + 4u * k, 0);
+	WR32(info, comp == 1 ? 0x10101u : 0x20000u | (uint32_t)l.hs << 8 | (uint32_t)l.vs);
+	WR16(info + 4, (uint16_t)w); WR16(info + 6, (uint16_t)h);
+	WR32(info + 0x10, 0x100);
+	if (format < 0) {
+		WR32(info + 8, (yuv + 255u) & ~255u);
+		WR32(info + 0x14, (uint32_t)l.py); WR32(info + 0x18, (uint32_t)l.pyh);
+		for (int k = 1; k < 3; k++) { WR32(info + 0x14 + 8u * k, (uint32_t)l.pc); WR32(info + 0x18 + 8u * k, (uint32_t)l.pch); }
+	} else {
+		WR32(info + 8, (4 * ysz + 255u) & ~255u); WR32(info + 0xC, (yuv + 255u) & ~255u);
+		WR32(info + 0x14, (uint32_t)(4 * l.py)); WR32(info + 0x18, (uint32_t)l.pyh);
+	}
+	if (jdebug()) fprintf(stderr, "    jpeg: info %dx%d format %d mode %#x\n", w, h, format, mode);
+	RET(0);
+}
+/* (out, YCbCr planes, pitch width << 16 | pitch height, out row in pixels, output format, sampling 0x202 / 0x201 / 0x101):
+ * the planes as sceJpegDecodeMJpegYCbCr lays them out, to RGBA or BGRA (JFIF full range) */
+static void h_jpeg_csc(Cpu *c) {
+	uint32_t out = A0, in = A1, w = A2 >> 16, h = A2 & 0xFFFF, row = A3, fmt = STK(0) & ~0x10u, sampling = STK(1);
+	if (!out || !in) { RET(SCE_JPEG_ERROR_INVALID_POINTER); return; }
+	uint32_t hs = ((sampling >> 8) & 15) >= 2 ? 2 : 1, vs = (sampling & 15) >= 2 ? 2 : 1;
+	uint32_t cp = hs == 2 ? (uint32_t)align_up((int)(w / 2), 16) : w, ch = h / vs, ysz = w * h;
+	sync_for_cpu(in, ysz + 2 * cp * ch); sync_for_cpu(out, 4 * row * h);
+	const uint8_t *Y = G(in), *Cb = G(in + ysz), *Cr = G(in + ysz + cp * ch);
+	uint8_t *o = G(out);
+	for (uint32_t y = 0; y < h; y++)
+		for (uint32_t x = 0; x < w && x < row; x++) {
+			int yy = Y[y * w + x] << 16, cb = Cb[(y / vs) * cp + x / hs] - 128, cr = Cr[(y / vs) * cp + x / hs] - 128;
+			int r = (yy + 91881 * cr + 32768) >> 16, g = (yy - 22554 * cb - 46802 * cr + 32768) >> 16, b = (yy + 116130 * cb + 32768) >> 16;
+			r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
+			uint8_t *p = o + 4 * (y * row + x);
+			p[0] = (uint8_t)(fmt == 4 ? b : r); p[1] = (uint8_t)g; p[2] = (uint8_t)(fmt == 4 ? r : b); p[3] = 255;
+		}
+	cpu_wrote(out, 4 * row * h);
+	if (jdebug()) fprintf(stderr, "    jpeg: csc to RGB %ux%u row %u format %u sampling %#x\n", w, h, row, fmt, sampling);
+	RET(0);
+}
+
 /* ---- the encoder (SceJpegEncUser). The context is the game's memory (GetContextSize bytes):
  * {in width, in height, pixel format, out buffer, out size, compression ratio, valid width, valid height} */
 enum { E_W, E_H, E_FMT, E_OUT, E_OSIZE, E_RATIO, E_VW, E_VH, E_WORDS };
@@ -252,6 +303,7 @@ static void h_enc_encode(Cpu *c) {
 const HleEntry hle_jpeg[] = {
 	{"sceJpegInitMJpeg", h_jpeg_init}, {"sceJpegInitMJpegWithParam", h_jpeg_init}, {"sceJpegFinishMJpeg", h_jpeg_finish},
 	{"sceJpegDecodeMJpegYCbCr", h_jpeg_decode_ycbcr}, {"sceJpegDecodeMJpeg", h_jpeg_decode_rgba},
+	{"sceJpegGetOutputInfo", h_jpeg_output_info}, {"sceJpegMJpegCsc", h_jpeg_csc},
 	{"sceJpegEncoderGetContextSize", h_enc_context_size}, {"sceJpegEncoderInit", h_enc_init}, {"sceJpegEncoderInitWithParam", h_enc_init_param},
 	{"sceJpegEncoderEnd", h_enc_end}, {"sceJpegEncoderSetValidRegion", h_enc_valid_region}, {"sceJpegEncoderSetCompressionRatio", h_enc_ratio},
 	{"sceJpegEncoderSetOutputAddr", h_enc_output}, {"sceJpegEncoderSetHeaderMode", h_enc_end}, {"sceJpegEncoderCsc", h_enc_csc},

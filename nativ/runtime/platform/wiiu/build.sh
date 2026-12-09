@@ -70,6 +70,7 @@ compile() {   # flags src obj
 	compile "$RTFLAGS" "$RT/gfx/gpu.c" "$OBJ/rt/gpu.o"
 	compile "$RTFLAGS" "$RT/gfx/gxm_sony.c" "$OBJ/rt/gxm_sony.o"
 	compile "$RTFLAGS" "$RT/media/video.c" "$OBJ/rt/video.o"
+	compile "$RTFLAGS" "$RT/media/jpeg.c" "$OBJ/rt/jpeg.o"
 	compile "$RTFLAGS" "$RT/audio/audiodec.c" "$OBJ/rt/audiodec.o"
 	compile "$RTFLAGS" "$RT/platform/wiiu/gfx_gpu_stub.c" "$OBJ/rt/gfx_gpu_stub.o"
 	compile "$RTFLAGS -O3" "$RT/platform/wiiu/gfx_gx2.c" "$OBJ/rt/gfx_gx2.o"   # (-O3: the graphics worker, the busiest thread)

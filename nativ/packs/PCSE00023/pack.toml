@@ -1,0 +1,19 @@
+# Mortal Kombat (PCSE00023, Unreal Engine 3): started from the pack packs.py generate made, then edited by hand.
+# UNSTABLE, left for later (2026-12-08): graphics errors (fighters vanish on an attack, parts of a stage missing or black; second fight on, long session) and sound effects too high-pitched.
+# No hooks. On the console: fights at 35-49 fps, TV and GamePad. ARENA_MB=24: the free block fell to 2 MB with 40, and the arena never waited.
+NAME = "Mortal Kombat"
+TIER = "experimental"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libscemp4"
+
+[versions."1.00"]
+sha256 = "2e54ba5aff37470ea7a7005c084ec2195c99093454bd906da644b4d32bac3f3a"
+status = "supported"
+
+# The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSE00023 show|launch|build. The settings start from MGS3's (its pack says
+# why): the code is over 32 MiB, so it goes as an installable title (NATIV_BIG_TEXT=1) and memory is the tight part
+[wiiu]
+APP = "mk9"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+RUN_ENV = "NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=8 NATIV_GX2_FETCH_SYNC=1 NATIV_CORE_OTHER=012 NATIV_WIIU_HOST_MB=252 NATIV_GX2_ARENA_MB=24 NATIV_WIIU_GUARD_MB=2 NATIV_H264_RESERVE=1"

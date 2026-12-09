@@ -103,9 +103,18 @@ static void quad_fit(int k, uint32_t w, uint32_t h, uint32_t sw, uint32_t sh, fl
 	GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, quad[k], sizeof v);
 }
 static void draw_screen_tex(int k, const GX2ColorBuffer *cb, const GX2Texture *t, uint32_t w, uint32_t h) {
-	WHBGfxClearColor(0, 0, 0, 1);
+	/* (2026-12-08) NATIV_TV_TEST=1: the TV cleared to red, to tell a dead output (stays black) from a draw that doesn't land */
+	static int tvtest = -1; if (tvtest < 0) { const char *e = getenv("NATIV_TV_TEST"); tvtest = e && *e == '1'; }
+	WHBGfxClearColor(tvtest && !k ? 0.6f : 0.0f, 0, 0, 1);
+	static int said[2]; if (!said[k]++) fprintf(stderr, "wiiu present: %s colour buffer %ux%u, tv scan mode %d\n", k ? "GamePad" : "TV", cb->surface.width, cb->surface.height, (int)GX2GetSystemTVScanMode());
 	if (!t || !t->surface.image) return;
 	quad_fit(k, w, h, cb->surface.width, cb->surface.height, (float)w / t->surface.width, (float)h / t->surface.height);
+	/* every state this draw depends on set here: none left to what the context had */
+	GX2SetViewport(0, 0, (float)cb->surface.width, (float)cb->surface.height, 0.0f, 1.0f);
+	GX2SetScissor(0, 0, cb->surface.width, cb->surface.height);
+	GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, 0, 0, 0, 0, 0, 0, 0);
+	GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+	GX2SetRasterizerClipControl(TRUE, TRUE);
 	GX2SetShaderMode(GX2_SHADER_MODE_UNIFORM_REGISTER);
 	GX2SetFetchShader(&fs); GX2SetVertexShader(&vs); GX2SetPixelShader(&ps);
 	GX2SetPixelTexture(t, 0); GX2SetPixelSampler(&samp, 0);

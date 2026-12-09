@@ -484,6 +484,32 @@ static void vo_state_log(Voice *v, uint32_t lr, uint64_t us) {
 }
 
 /* ---- voices */
+/* NATIV_NGS_CAPTURE=<dir>: the first sounds the game plays, one file each (the player's 112 parameter bytes, then up to
+ * 128 KB of each of its four buffers), and a line in the log -- to decode on the PC and compare */
+static void capture_play(Voice *v) {
+	static const char *dir; static int init, n; static uint32_t seen[96];
+	if (!init) { init = 1; dir = getenv("NATIV_NGS_CAPTURE"); }
+	uint32_t pp = v->params[0];
+	if (!dir || !*dir || !pp || !PCM_PLAYER(v->def) || n >= 96) return;
+	uint32_t key = RD32(pp + P_BUF(v->buffer));
+	for (int i = 0; i < n; i++) if (seen[i] == key) return;
+	seen[n] = key;
+	char path[512]; snprintf(path, sizeof path, "%s/ngs_%02d.bin", dir, n);
+	FILE *f = fopen(path, "wb");
+	fprintf(stderr, "    ngs capture %d: voice %d type %d ch %d freq %.0f scalar %.3f start %u bytes %u/%u/%u/%u%s\n", n, VIDX(v), (int8_t)RD8(pp + P_TYPE), (int8_t)RD8(pp + P_CHANNELS),
+	        RDF(pp + P_FREQ), RDF(pp + P_SCALAR), v->buffer, RD32(pp + P_BUF(0) + 4), RD32(pp + P_BUF(1) + 4), RD32(pp + P_BUF(2) + 4), RD32(pp + P_BUF(3) + 4), f ? "" : " (file not opened)");
+	for (int p = 0; p < npatches; p++) if (patches[p].active && patches[p].src == v->handle)
+		fprintf(stderr, "      volumes %.3f %.3f / %.3f %.3f\n", patches[p].vol[0][0], patches[p].vol[0][1], patches[p].vol[1][0], patches[p].vol[1][1]);
+	n++;
+	if (!f) return;
+	fwrite(G(pp), 1, 112, f);
+	for (int i = 0; i < 4; i++) {
+		uint32_t data = RD32(pp + P_BUF(i)), bytes = RD32(pp + P_BUF(i) + 4);
+		if (bytes > 131072) bytes = 131072;
+		if (data && bytes) fwrite(G(data), 1, bytes, f);
+	}
+	fclose(f);
+}
 static void h_voice_play(Cpu *c) {
 	Voice *v = voice_of(A0);
 	if (v && ngs_voice_play(PLAYER_VOICE(v->def), &v->playing, &v->started)) {   /* already playing: left as it is */
@@ -496,6 +522,7 @@ static void h_voice_play(Cpu *c) {
 		v->ad_valid = 0; v->ad_idx = 0; memset(v->ad_hist, 0, sizeof v->ad_hist);
 		v->at9_decoded = 0; v->env_pt = 0; v->env_ms = 0; v->env_level = 0; v->releasing = v->released_out = 0; v->rel_ms = 0; memset(v->bq, 0, sizeof v->bq);
 		uint32_t pp = v->params[0]; if (pp && PCM_PLAYER(v->def)) v->buffer = ngs_player_start((int8_t)RD8(pp + P_START)); }
+	if (v) capture_play(v);
 	dump_setup();
 	if (v && dump_dir && PLAYER_VOICE(v->def)) {
 		VStat *st = &vstat[VIDX(v)]; uint32_t pp = v->params[0]; int at9 = AT9_VOICE(v->def);

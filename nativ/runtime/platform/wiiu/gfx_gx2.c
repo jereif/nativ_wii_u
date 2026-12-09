@@ -218,7 +218,7 @@ static void prof_report(void) {
 		{ extern void wiiu_core_idle_line(void); wiiu_core_idle_line(); }
 	}
 	{ extern void import_profile_report(uint32_t frames); import_profile_report((uint32_t)n); }   /* (core/main.c: each thread's time in imports, the costliest) */
-	{ extern void kernel_waits_report(uint32_t frames); kernel_waits_report((uint32_t)n); }   /* (core/kernel.c: who waits for what, and who wakes them) */
+	{ extern void kernel_waits_report(uint32_t frames); kernel_waits_report((uint32_t)n); }   /* (core/kernel.c: who waits for what, and who wakes them) */ if (getenv("NATIV_THREAD_REPORT")) { extern void wiiu_threads_summary(void); wiiu_threads_summary(); }
 	if (ngsum) {
 		fprintf(stderr, "  GPU by scene (ms a frame, draws a frame):");
 		for (int k = 0; k < ngsum; k++) if (gsum[k].us) fprintf(stderr, " [%#x/%08x %.1f ms, %.0f]", gsum[k].addr, gsum[k].key, (double)gsum[k].us / 1000.0 / (double)n, (double)gsum[k].draws / (double)n);

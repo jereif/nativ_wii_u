@@ -23,7 +23,7 @@
 static const HleEntry none[] = {{0, 0}};
 const HleEntry *const hle_wiiu_none = none;
 #define EMPTY_TABLE(n) const HleEntry n[] = {{0, 0}};
-EMPTY_TABLE(hle_gesture) EMPTY_TABLE(hle_jpeg) EMPTY_TABLE(hle_camera) EMPTY_TABLE(hle_audioin)
+EMPTY_TABLE(hle_gesture) EMPTY_TABLE(hle_camera) EMPTY_TABLE(hle_audioin)
 EMPTY_TABLE(hle_net) EMPTY_TABLE(hle_np) EMPTY_TABLE(hle_np_offline) EMPTY_TABLE(hle_http) EMPTY_TABLE(hle_ssl_local)
 
 /* (display.c's: the guest clock, vblanks, sceAudioOut, sceCtrl/sceTouch/sceMotion -- compiled for the Wii U since phase 3) */
