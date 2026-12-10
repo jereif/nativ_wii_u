@@ -1989,6 +1989,8 @@ def write_if_changed(path, text):
     with open(path, "w") as f: f.write(text)
 
 
+ARM_SPAN_FIX = False   # (--arm-span-fix: main sets it)
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -1996,6 +1998,10 @@ def main():
     REG_LOCALS[0] = "--no-reg-locals" not in sys.argv
     ABI_CALLS[0] = "--abi-calls" in sys.argv
     ABI_INDIRECT[0] = "--abi-indirect" in sys.argv and ABI_CALLS[0]
+    # --arm-span-fix (2026-12-10, a game's pack: Angry Birds Trilogy): ARM functions the analysis read as Thumb decoded from
+    # whole words, their body from their entry to the next entry. Off, every other game's code comes out as before
+    global ARM_SPAN_FIX
+    ARM_SPAN_FIX = "--arm-span-fix" in sys.argv
     FZF_RESULTS[0] = "--fzf-results" in sys.argv
     for flag, table in (("--hooks", HOOKS), ("--insn-hooks", IHOOKS)):
         if flag in sys.argv:
@@ -2046,8 +2052,8 @@ def main():
     def decode(spans, arm_mode):
         """linear decode of a function's spans; undecodable bytes (literal pools) are skipped"""
         dis, step = (md_arm, 4) if arm_mode else (md, 2)
-        if arm_mode:
-            # ARM instructions are whole words: spans the analysis cut on halfwords (it read the function as Thumb) are
+        if arm_mode and ARM_SPAN_FIX:
+            # (--arm-span-fix, a game's pack) ARM instructions are whole words: spans the analysis cut on halfwords (it read the function as Thumb) are
             # widened to their words and merged -- a word split across two spans decoded in neither, and the
             # instruction was dropped (Angry Birds Trilogy's "add r0, r5, #0x2a0" at 0x813fe1ec: a null pointer at
             # start-up, 2026-12-10)
@@ -2144,8 +2150,8 @@ def main():
             if e in arm or e not in by_entry or e & 3:
                 continue
             arm.add(e)
-            if e not in known_arm:
-                # the analysis read this function as Thumb, so its chunks are a Thumb decode's (bits of halfwords and
+            if ARM_SPAN_FIX and e not in known_arm:
+                # (--arm-span-fix) the analysis read this function as Thumb, so its chunks are a Thumb decode's (bits of halfwords and
                 # holes): its ARM body is the code from its entry to the next entry. Angry Birds Trilogy's fn_813fdf44
                 # stopped at a Thumb chunk's end, 0x813fe21b, and ran into stray words: a store through null at
                 # start-up (2026-12-10)

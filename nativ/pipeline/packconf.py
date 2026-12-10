@@ -30,7 +30,7 @@ DEFAULTS = {
     "BASE": "game", "SPLIT": "16", "TEST_INPUT": "", "TEST_TOUCH": "", "TEST_ENV": "", "TEST_FRAMES": "600",
     "TEST_TOLERANCE": "1", "ELF": "eboot.bin.elf", "HOOKS": "", "IHOOKS": "", "MOD_HOOKS": "", "MOD_IHOOKS": "",
     "GAME_ADDRS": "", "TITLE_ID": "", "VERSIONS": "", "UPDATE_NOTE": "", "FUNCTION_SEEDS": "", "ONLINE_VERSIONS": "",
-    "TIER": "", "GENERATED": "", "FEATURES": "", "LANGUAGES": "",
+    "TIER": "", "GENERATED": "", "FEATURES": "", "LANGUAGES": "", "RECOMP_FLAGS": "",
     "WIIU_VARIANT": "", "WIIU_RECOMP_FLAGS": "", "WIIU_BUILD_ENV": "", "WIIU_RUN_ENV": "", "WIIU_APP": "",
 }
 WIIU_KEYS = ("VARIANT", "RECOMP_FLAGS", "BUILD_ENV", "RUN_ENV", "APP")   # [wiiu]'s settings

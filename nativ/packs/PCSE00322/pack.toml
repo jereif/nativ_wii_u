@@ -3,6 +3,8 @@
 NAME = "Angry Birds Trilogy"
 TIER = "experimental"
 MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libscemp4 libsceavplayer"
+# recomp.py's ARM fixes, this game's alone: functions the analysis read as Thumb (a dropped instruction, a null store at start-up)
+RECOMP_FLAGS = "--arm-span-fix"
 
 [versions."1.00"]
 sha256 = "b9095517f6b71505a9957c1fa21f812a8c1f5a20711080ace4a68f54710ac13a"
@@ -12,7 +14,7 @@ status = "supported"
 [wiiu]
 APP = "angrybirds"
 VARIANT = "abi"
-RECOMP_FLAGS = "--abi-calls --abi-indirect"
+RECOMP_FLAGS = "--abi-calls --abi-indirect --arm-span-fix"
 BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
 # Its own memory settings (2026-12-10): 2048x2048 atlases ran the heap dry or broke it up -- a texture pool (TEX_POOL_MB), U4U4U4U4
 # kept 16-bit (U16), three copies only of textures up to 4 MB (TRIPLE_MAX_MB), atlases filled after their upload seen (TEX_SCAN_KB).
