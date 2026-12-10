@@ -126,6 +126,7 @@ static void gh_selftest(void) {   /* NATIV_GUARD_TEST=1: one buffer overrun and 
 #else
 #define GH_SWEEP() ((void)0)
 #endif
+static void tex_mem_report(void);   /* (below the textures' table) */
 #define STAGE(s) (gx_stage = (s))
 
 static int log_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_GX2_LOG"); v = e && *e == '1'; } return v; }
@@ -194,6 +195,7 @@ static void prof_report(void) {
 			uint32_t big = 0; for (uint32_t sz = 64u << 20; sz >= 256u << 10 && !big; sz >>= 1) { void *t = MEMAllocFromDefaultHeapEx(sz, 64); if (t) { big = sz; MEMFreeToDefaultHeap(t); } }
 			fprintf(stderr, "  memory: default heap gives a block of %u KB or more (MEM2 base heap says %u KB free); vertex/index caches %u MB\n",
 			        big >> 10, (unsigned)(MEMGetTotalFreeSizeForExpHeap(hh) >> 10), vc_bytes >> 20);
+			tex_mem_report();
 		}
 		extern uint32_t sec_hits_get(void), sec_runs_get(void); static uint32_t sh, sr;
 		{	/* the secondary programs: their time, their length, their instructions by kind (2026-12-01: what to make faster) */
@@ -248,7 +250,61 @@ static int trace_on(void) {
 	for (int i = 0; i < n; i++) if ((int)frame_no >= lo[i] && (int)frame_no <= hi[i]) return 1;
 	return 0;
 }
+/* NATIV_GX2_TEX_POOL_MB (a game's pack; 0, the default: none): that much of the heap taken at the first GPU allocation, while it is
+ * still whole, and handed out as a buddy allocator's blocks -- 1 to 16 MB, each a power of two, a freed one joining its free twin
+ * again -- to the surfaces of 1 MB and more (textures, render targets). In the default heap those came and went in every size and
+ * broke it up: Angry Birds Trilogy had 100+ MB free in blocks of 4-8 MB and no 8 MB one for a 2048x2048 texture, its menu white
+ * and the caged birds missing (2026-12-10). Full: the default heap, as before */
+enum { PB_UNIT = 1u << 20, PB_TOP = 4, PB_MAXU = 256 };
+static uint8_t *pb_base; static uint32_t pb_units; static uint8_t pb_free[PB_TOP + 1][PB_MAXU], pb_order[PB_MAXU];
+static pthread_mutex_t pb_m = PTHREAD_MUTEX_INITIALIZER; static int pb_full;
+static int pb_take(int k) {
+	if (k > PB_TOP) return -1;
+	const uint32_t n = pb_units >> k;
+	for (uint32_t i = 0; i < n; i++) if (pb_free[k][i]) { pb_free[k][i] = 0; return (int)i; }
+	const int j = pb_take(k + 1); if (j < 0) return -1;
+	pb_free[k][2 * j + 1] = 1; return 2 * j;
+}
+static void *pb_alloc(uint32_t size) {
+	static int inited;
+	if (!inited) {
+		inited = 1;
+		const char *e = getenv("NATIV_GX2_TEX_POOL_MB"); uint32_t mb = e ? (uint32_t)atoi(e) : 0; mb &= ~15u; if (mb > PB_MAXU) mb = PB_MAXU;
+		for (; mb >= 16 && !pb_base; mb -= 16) pb_base = (uint8_t *)MEMAllocFromDefaultHeapEx(mb << 20, 1u << 16);
+		if (pb_base) { mb += 16; pb_units = mb; for (uint32_t i = 0; i < mb / 16; i++) pb_free[PB_TOP][i] = 1; fprintf(stderr, "gx2: texture pool %u MB (surfaces of 1 MB and more)\n", mb); }
+	}
+	if (!pb_base || size < PB_UNIT || size > (PB_UNIT << PB_TOP)) return 0;
+	int k = 0; while ((PB_UNIT << k) < size) k++;
+	pthread_mutex_lock(&pb_m);
+	const int i = pb_take(k);
+	if (i >= 0) pb_order[(uint32_t)i << k] = (uint8_t)(k + 1);
+	pthread_mutex_unlock(&pb_m);
+	return i < 0 ? 0 : pb_base + ((size_t)(uint32_t)i << k) * PB_UNIT;
+}
+static int pb_release(void *p) {   /* (1: it was the pool's, given back) */
+	if (!pb_base || (uint8_t *)p < pb_base || (uint8_t *)p >= pb_base + (size_t)pb_units * PB_UNIT) return 0;
+	uint32_t u = (uint32_t)(((uint8_t *)p - pb_base) / PB_UNIT);
+	pthread_mutex_lock(&pb_m);
+	int k = pb_order[u] - 1; pb_order[u] = 0;
+	if (k >= 0) {
+		uint32_t i = u >> k;
+		while (k < PB_TOP && pb_free[k][i ^ 1u]) { pb_free[k][i ^ 1u] = 0; i >>= 1; k++; }
+		pb_free[k][i] = 1;
+	}
+	pthread_mutex_unlock(&pb_m);
+	return 1;
+}
 static void *gpu_alloc(uint32_t size, uint32_t align) { void *p = MEMAllocFromDefaultHeapEx(size, align); if (p) memset(p, 0, size); return p; }
+static void *gpu_alloc_big(uint32_t size, uint32_t align) {   /* (textures and render targets: the pool first) */
+	void *p = align <= (1u << 16) ? pb_alloc(size) : 0;
+	if (p) { memset(p, 0, size); return p; }
+	if (pb_base && size >= PB_UNIT) pb_full = 1;
+	return gpu_alloc(size, align);
+}
+static void gpu_free(void *p) { if (p && !pb_release(p)) MEMFreeToDefaultHeap(p); }
+#ifndef NATIV_HEAPGUARD
+#define MEMFreeToDefaultHeap(p) gpu_free(p)   /* (from here on every free knows the pool's blocks) */
+#endif
 static inline uint32_t bswap(uint32_t v) { return __builtin_bswap32(v); }
 
 /* Latte's near and far planes: off (depth clamped, not clipped, as gfx_soft.c and gfx_gpu.c). NATIV_GX2_ZCLIP=1: on (diagnosis --
@@ -334,9 +390,9 @@ static void targets_sweep(void) {
 	static uint32_t last; if (frame_no - last < 30u) return; last = frame_no;
 	uint32_t nt = 0, nd = 0;
 	for (int i = 0; i < ntargets; i++) { Target *t = &targets[i];
-		if (t->tex.surface.image && frame_no - t->used > TARGET_IDLE) { MEMFreeToDefaultHeap(t->tex.surface.image); memset(t, 0, sizeof *t); nt++; } }
+		if (t->tex.surface.image && frame_no - t->used > TARGET_IDLE) { gpu_free(t->tex.surface.image); memset(t, 0, sizeof *t); nt++; } }
 	for (int i = 0; i < ndepths; i++) { Depth *d = &depths[i];
-		if (d->db.surface.image && frame_no - d->used > TARGET_IDLE) { MEMFreeToDefaultHeap(d->db.surface.image); if (d->tex.surface.image) MEMFreeToDefaultHeap(d->tex.surface.image); memset(d, 0, sizeof *d); nd++; } }
+		if (d->db.surface.image && frame_no - d->used > TARGET_IDLE) { gpu_free(d->db.surface.image); if (d->tex.surface.image) gpu_free(d->tex.surface.image); memset(d, 0, sizeof *d); nd++; } }
 	if (nt || nd) fprintf(stderr, "gx2: %u targets and %u depth buffers unused for 10 s freed\n", nt, nd);
 }
 static Target *get_target(uint32_t addr, uint32_t w, uint32_t h) {
@@ -351,7 +407,7 @@ static Target *get_target(uint32_t addr, uint32_t w, uint32_t h) {
 	s->format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8; s->aa = GX2_AA_MODE1X;
 	s->use = GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER; s->tileMode = GX2_TILE_MODE_DEFAULT;
 	GX2CalcSurfaceSizeAndAlignment(s);
-	s->image = gpu_alloc(s->imageSize, s->alignment);
+	s->image = gpu_alloc_big(s->imageSize, s->alignment);
 	if (!s->image) { fprintf(stderr, "gx2: no memory for a %ux%u target\n", w, h); memset(t, 0, sizeof *t); return 0; }
 	DCFlushRange(s->image, s->imageSize);
 	t->tex.viewNumMips = 1; t->tex.viewNumSlices = 1;
@@ -375,14 +431,14 @@ static Depth *get_depth(uint32_t key, uint32_t w, uint32_t h) {
 	s->format = GX2_SURFACE_FORMAT_UNORM_R24_X8; s->aa = GX2_AA_MODE1X;   /* (0x011: D24S8 as a depth buffer, R24X8 as a texture) */
 	s->use = GX2_SURFACE_USE_DEPTH_BUFFER | GX2_SURFACE_USE_TEXTURE; s->tileMode = GX2_TILE_MODE_DEFAULT;
 	GX2CalcSurfaceSizeAndAlignment(s);
-	s->image = gpu_alloc(s->imageSize, s->alignment);
+	s->image = gpu_alloc_big(s->imageSize, s->alignment);
 	if (!s->image) { memset(d, 0, sizeof *d); return 0; }
 	d->db.viewNumSlices = 1; d->db.depthClear = 1.0f;
 	GX2InitDepthBufferRegs(&d->db);
 	GX2InitDepthBufferHiZEnable(&d->db, FALSE);
 	GX2Surface *ts = &d->tex.surface;
 	*ts = *s; ts->use = GX2_SURFACE_USE_TEXTURE;
-	ts->image = gpu_alloc(ts->imageSize, ts->alignment);
+	ts->image = gpu_alloc_big(ts->imageSize, ts->alignment);
 	d->tex.viewNumMips = 1; d->tex.viewNumSlices = 1;
 	d->tex.compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_R, GX2_SQ_SEL_R, GX2_SQ_SEL_1);
 	GX2InitTextureRegs(&d->tex);
@@ -391,9 +447,19 @@ static Depth *get_depth(uint32_t key, uint32_t w, uint32_t h) {
 }
 
 /* ---------------------------------------------------------------- textures (level 0, as RGBA8) */
-typedef struct { uint32_t data, format, w, h, palette, sig; uint32_t checked; GX2Texture tex; uint32_t gen, inv_gen; GX2Texture tex_srgb; uint32_t srgb_gen; int r8; void *img[3]; int bc; GX2Surface stage; int cpu_tiled; } Tex;   /* stage: a BC texture's linear copy, the GPU copying it into the tiled one (C_TEXCOPY) */   /* bc: 8 or 16 -- a UBC1/2/3 texture kept as BC1/2/3, its blocks copied */   /* r8: a linear U8 texture kept as UNORM_R8, its rows copied as they are */   /* tex_srgb: tex seen as SRGB_R8_G8_B8_A8 (srgb_hw), made again when gen moves on */   /* gen: uploads (game thread); inv_gen: the main thread's last invalidation of it */
+typedef struct { uint32_t data, format, w, h, palette, sig; uint32_t checked; GX2Texture tex; uint32_t gen, inv_gen; GX2Texture tex_srgb; uint32_t srgb_gen; int r8; void *img[3]; int bc; int u16; uint32_t span, scan_at, scan_h[32]; uint8_t scan_ok; GX2Surface stage; int cpu_tiled; } Tex;   /* stage: a BC texture's linear copy, the GPU copying it into the tiled one (C_TEXCOPY) */   /* bc: 8 or 16 -- a UBC1/2/3 texture kept as BC1/2/3, its blocks copied */   /* r8: a linear U8 texture kept as UNORM_R8, its rows copied as they are */   /* tex_srgb: tex seen as SRGB_R8_G8_B8_A8 (srgb_hw), made again when gen moves on */   /* gen: uploads (game thread); inv_gen: the main thread's last invalidation of it */
 #define NTEX 1024
 static Tex texs[NTEX]; static int ntex, tex_next;
+static uint32_t gx_tex_leftout;   /* (textures that found no memory, all of them: note_once says only the first) */
+static void tex_mem_report(void) {   /* the textures' share, and what's free in all: blocks taken largest first (16 MB down to 1 MB), counted, then freed */
+		uint32_t n = 0, tb = 0, big4 = 0; for (int i = 0; i < ntex; i++) if (texs[i].data) { n++; const uint32_t sz = texs[i].tex.surface.imageSize; tb += texs[i].img[1] ? 3u * sz : sz; if (texs[i].stage.image) tb += texs[i].stage.imageSize; }
+		static int on = -1; if (on < 0) on = getenv("NATIV_GX2_MEM_REPORT") != 0;   /* (the free count takes all the heap for a moment: asked for only) */
+		if (!on) { fprintf(stderr, "  memory: %u textures, %u MB; textures without memory so far %u%s\n", n, tb >> 20, gx_tex_leftout, pb_base ? " (texture pool on)" : ""); return; }
+		void *held[96]; int nh = 0; uint32_t freeb = 0;
+		for (uint32_t sz = 16u << 20; sz >= (1u << 20) && nh < 96; ) { void *q = MEMAllocFromDefaultHeapEx(sz, 64); if (q) { held[nh++] = q; freeb += sz; if (sz >= (4u << 20)) big4++; } else sz >>= 1; }
+		while (nh) MEMFreeToDefaultHeap(held[--nh]);
+		fprintf(stderr, "  memory: %u textures, %u MB; free in 1 MB+ blocks %u MB (%u of them 4 MB+); textures without memory so far %u\n", n, tb >> 20, freeb >> 20, big4, gx_tex_leftout);
+}
 static GX2Texture dummy_tex;
 static uint32_t tex_sig(const GfxTexture *t) {   /* 16 samples of 16 bytes over the texture's bytes, and its palette's first 64 */
 	static uint32_t nsamp;
@@ -427,6 +493,18 @@ static void vc_retire(void *buf, uint32_t bytes);   /* (below, with the vertex c
 /* the BC textures' tiling: 1D (TILED_1D_THIN1) -- with GX2's default (2D, its bank and pipe swizzle) the console showed the
  * textures in scattered black and misplaced blocks, Cemu didn't (2026-11-30). NATIV_GX2_BC_TILE=<GX2TileMode number> picks another */
 static GX2TileMode bc_tile_mode(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_GX2_BC_TILE"); v = e && *e ? atoi(e) : (int)GX2_TILE_MODE_TILED_1D_THIN1; } return (GX2TileMode)v; }
+static uint32_t scan_slice(const Tex *e, uint32_t k) {   /* (tex_scan's hash of a texture's 32nd part k) */
+	const uint32_t sl = (e->span / 32u) & ~3u; const uint32_t *p = (const uint32_t *)G(e->data + k * sl); uint32_t h = 2166136261u;
+	for (uint32_t i = 0; i < sl / 4; i++) h = (h ^ p[i]) * 16777619u;
+	return h;
+}
+static int32_t scan_budget(void) { static int32_t b = -1; if (b < 0) { const char *e = getenv("NATIV_GX2_TEX_SCAN_KB"); b = (e && *e ? atoi(e) : 0) << 10; } return b; }
+static void scan_base(Tex *e) {   /* (after an upload: the bytes it took, which tex_scan compares with) */
+	if (!scan_budget() || !e->span || e->span < 4096) return;
+	for (uint32_t k = 0; k < 32; k++) e->scan_h[k] = scan_slice(e, k);
+	e->scan_at = 0; e->scan_ok = 1;
+}
+static int u16_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_GX2_U16"); v = e && *e == '1'; } return v; }
 static void tex_upload(Tex *e, const GfxTexture *t) {
 	const uint64_t t0 = tnow();
 	GX2Surface *s = &e->tex.surface;
@@ -459,7 +537,7 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		/* into the LINEAR staging surface, then the GPU copies it into the tiled one: the console's GPU hung sampling a BC texture kept
 		 * linear (Cemu didn't mind, 2026-11-30) */
 		GX2Surface *st = &e->stage;
-		st->image = gpu_alloc(st->imageSize, st->alignment);
+		st->image = gpu_alloc_big(st->imageSize, st->alignment);
 		if (!st->image) { free(tmp); return; }
 		for (uint32_t y = 0; y < nby; y++) memcpy((uint8_t *)st->image + (size_t)y * st->pitch * (uint32_t)e->bc, tmp + (size_t)y * rowb, rowb);
 		free(tmp);
@@ -471,11 +549,18 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)rowb * nby;
 		return;
 	}
+	if (e->u16) {   /* the guest's 16-bit texels in row order straight into the surface (its component map places them) */
+		gfx_texture_texels16(t, (uint16_t *)s->image, s->pitch);
+		DCFlushRange(s->image, s->imageSize);
+		e->gen++;
+		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)t->width * t->height * 2;
+		return;
+	}
 	if (e->r8) {   /* (a video's planes: Bink's 960x544 Y and its two chroma planes every frame -- 56 ms a frame through the RGBA8 decode on
 		 * the console, 2026-11-30) the guest's rows straight into the R8 surface */
 		const uint32_t stride = (t->format & 0xfffu) ? (t->format & 0xfffu) : ((uint32_t)t->width + 7u) & ~7u;
 		/* three images in turn: the GPU may still be reading the last one or two frames' (the present doesn't wait for it) */
-		if (!e->img[1]) { e->img[0] = s->image; e->img[1] = gpu_alloc(s->imageSize, s->alignment); e->img[2] = gpu_alloc(s->imageSize, s->alignment); }
+		if (!e->img[1]) { e->img[0] = s->image; e->img[1] = gpu_alloc_big(s->imageSize, s->alignment); e->img[2] = gpu_alloc_big(s->imageSize, s->alignment); }
 		if (e->img[1] && e->img[2]) s->image = e->img[(e->gen + 1u) % 3u];
 		for (uint32_t y = 0; y < t->height; y++) memcpy((uint8_t *)s->image + (size_t)y * s->pitch, G(t->data + y * stride), t->width);
 		DCFlushRange(s->image, s->imageSize);
@@ -483,8 +568,12 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)t->width * t->height;
 		return;
 	}
-	if (e->gen > 0 && e->tex.surface.format == GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8) {
-		if (!e->img[1]) { e->img[0] = s->image; e->img[1] = gpu_alloc(s->imageSize, s->alignment); e->img[2] = gpu_alloc(s->imageSize, s->alignment); }
+	/* (three images only for textures up to 4 MB -- video frames and the like: Angry Birds Trilogy's 2048x2048 atlases, written
+	 * again after their first upload while loading, took 48 MB each and left the menu white, 2026-12-10. With NATIV_GX2_TRIPLE_MAX_MB bigger ones are
+	 * written in place: a draw still queued may see the new image a frame early) */
+	static uint32_t tri_max = 1; if (tri_max == 1) { const char *v = getenv("NATIV_GX2_TRIPLE_MAX_MB"); tri_max = v && atoi(v) > 0 ? (uint32_t)atoi(v) << 20 : ~0u; }   /* (a game's pack: NATIV_GX2_TRIPLE_MAX_MB=4) */
+	if (e->gen > 0 && e->tex.surface.format == GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8 && (e->img[1] || s->imageSize <= tri_max)) {
+		if (!e->img[1]) { e->img[0] = s->image; e->img[1] = gpu_alloc_big(s->imageSize, s->alignment); e->img[2] = gpu_alloc_big(s->imageSize, s->alignment); }
 		if (e->img[1] && e->img[2]) { s->image = e->img[(e->gen + 1u) % 3u]; GX2InitTextureRegs(&e->tex); }
 	}
 	if ((t->format & 0xff000000u) == 0x90000000u && s->tileMode == GX2_TILE_MODE_LINEAR_ALIGNED) {
@@ -545,7 +634,10 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)w * h * 4;
 		return;
 	}
-	uint8_t *buf = (uint8_t *)malloc((size_t)t->width * t->height * 4);
+	/* (rows at the surface's pitch already: decoded in place -- a temporary the texture's size, 16 MB for a 2048x2048 one, broke the
+	 * heap up a little more at every upload; Angry Birds Trilogy ran out of large blocks over a few levels, 2026-12-10) */
+	const int direct = s->pitch == t->width;
+	uint8_t *buf = direct ? (uint8_t *)s->image : (uint8_t *)malloc((size_t)t->width * t->height * 4);
 	if (!buf) return;
 	gfx_decode_texture_rgba8(t, buf);
 	{	/* (diagnosis, temporary) NATIV_TEX_DUMP=1: 32x32 P4 textures (Persona 4 Golden's glyphs) written out, decoded and raw */
@@ -557,15 +649,14 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 				fwrite(G(t->data), 1, 1024, f); fwrite(G(t->palette), 1, 64, f); fwrite(buf, 1, 4096, f); fclose(f); }
 		}
 	}
-	for (uint32_t y = 0; y < t->height; y++) memcpy((uint8_t *)s->image + (size_t)y * s->pitch * 4, buf + (size_t)y * t->width * 4, (size_t)t->width * 4);
-	free(buf);
+	if (!direct) { for (uint32_t y = 0; y < t->height; y++) memcpy((uint8_t *)s->image + (size_t)y * s->pitch * 4, buf + (size_t)y * t->width * 4, (size_t)t->width * 4); free(buf); }
 	DCFlushRange(s->image, s->imageSize);
 	e->gen++;
 	pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)t->width * t->height * 4;
 }
 static void tex_free(Tex *e) {   /* (its memory back; the slot empty, data 0) */
-	if (e->img[1]) { for (int k = 0; k < 3; k++) if (e->img[k]) MEMFreeToDefaultHeap(e->img[k]); } else if (e->tex.surface.image) MEMFreeToDefaultHeap(e->tex.surface.image);
-	if (e->stage.image) MEMFreeToDefaultHeap(e->stage.image);
+	if (e->img[1]) { for (int k = 0; k < 3; k++) if (e->img[k]) gpu_free(e->img[k]); } else if (e->tex.surface.image) gpu_free(e->tex.surface.image);
+	if (e->stage.image) gpu_free(e->stage.image);
 	memset(e, 0, sizeof *e);
 }
 /* textures not sampled for `age` frames freed (the heap running low): they never went before, and over a long play the console's
@@ -583,12 +674,12 @@ static Tex *get_tex(const GfxTexture *t) {
 	Tex *e = 0;
 	for (int i = 0; i < ntex; i++) if (texs[i].data == t->data && texs[i].format == t->format && texs[i].w == t->width && texs[i].h == t->height && texs[i].palette == t->palette) { e = &texs[i]; break; }
 	if (e) {
-		if (e->checked != frame_no) { e->checked = frame_no; const uint64_t t0 = tnow(); uint32_t sg = tex_sig(t); pg.tex_sig += tnow() - t0; if (sg != e->sig) { e->sig = sg; tex_upload(e, t); } }
+		if (e->checked != frame_no) { e->checked = frame_no; const uint64_t t0 = tnow(); uint32_t sg = tex_sig(t); pg.tex_sig += tnow() - t0; if (sg != e->sig) { e->sig = sg; tex_upload(e, t); scan_base(e); } }
 		return e;
 	}
 	for (int i = 0; i < ntex && !e; i++) if (!texs[i].data) e = &texs[i];   /* (a slot freed by tex_evict) */
 	if (!e && ntex < NTEX) e = &texs[ntex++];
-	else if (!e) { e = &texs[tex_next++ % NTEX]; if (e->img[1]) { for (int k = 0; k < 3; k++) if (e->img[k]) MEMFreeToDefaultHeap(e->img[k]); } else if (e->tex.surface.image) MEMFreeToDefaultHeap(e->tex.surface.image); if (e->stage.image) MEMFreeToDefaultHeap(e->stage.image); }   /* (full: the oldest goes -- a draw still queued may read it: rare) */
+	else if (!e) { e = &texs[tex_next++ % NTEX]; if (e->img[1]) { for (int k = 0; k < 3; k++) if (e->img[k]) gpu_free(e->img[k]); } else if (e->tex.surface.image) gpu_free(e->tex.surface.image); if (e->stage.image) gpu_free(e->stage.image); }   /* (full: the oldest goes -- a draw still queued may read it: rare) */
 	memset(e, 0, sizeof *e);
 	GX2Surface *s = &e->tex.surface;
 	s->dim = GX2_SURFACE_DIM_TEXTURE_2D; s->width = t->width; s->height = t->height; s->depth = 1; s->mipLevels = 1;
@@ -597,11 +688,15 @@ static Tex *get_tex(const GfxTexture *t) {
 	/* UBC1/2/3 (DXT1/3/5) in the natural component order: BC1/2/3 surfaces the texture unit decodes -- decoded to RGBA8 they took 4-8x
 	 * the memory, and GoW II's gameplay ran the host's heap dry (a calloc returned 0 in usse_get: a DSI, 2026-11-30). NATIV_GX2_NO_BC=1: decoded */
 	{ const uint32_t base = t->format >> 24; e->bc = !e->r8 && base >= 0x85 && base <= 0x87 && !((t->format >> 12) & 7) && !getenv("NATIV_GX2_NO_BC") ? (base == 0x85 ? 8 : 16) : 0; }
-	s->format = e->r8 ? GX2_SURFACE_FORMAT_UNORM_R8 : e->bc ? (GX2SurfaceFormat)(GX2_SURFACE_FORMAT_UNORM_BC1 + ((t->format >> 24) - 0x85)) : GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8; s->aa = GX2_AA_MODE1X;
+	/* U4U4U4U4 kept as a 16-bit R4_G4_B4_A4 surface, its texels copied as they are and placed by the component map: decoded to
+	 * RGBA8 it took twice the memory, and Angry Birds Trilogy's 2048x2048 atlases (16 MB each so) ran the heap dry -- its menu
+	 * drawn white, 2026-12-10. A game's pack turns it on: NATIV_GX2_U16=1; otherwise decoded to RGBA8 as before */
+	e->u16 = !e->r8 && !e->bc && (t->format & 0xff000000u) == 0x02000000u && !t->palette && !GFX_TEX_GAMMA(t->format) && u16_on();
+	s->format = e->u16 ? GX2_SURFACE_FORMAT_UNORM_R4_G4_B4_A4 : e->r8 ? GX2_SURFACE_FORMAT_UNORM_R8 : e->bc ? (GX2SurfaceFormat)(GX2_SURFACE_FORMAT_UNORM_BC1 + ((t->format >> 24) - 0x85)) : GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8; s->aa = GX2_AA_MODE1X;
 	s->use = GX2_SURFACE_USE_TEXTURE; s->tileMode = e->bc ? bc_tile_mode() : GX2_TILE_MODE_LINEAR_ALIGNED;
 	GX2CalcSurfaceSizeAndAlignment(s);
-	s->image = gpu_alloc(s->imageSize, s->alignment);
-	if (!s->image) { e->data = 0; note_once("texture left out (no memory for it: drawn white)", t->format, "format %#x %ux%u at %#x, %u bytes", t->format, t->width, t->height, t->data, s->imageSize); return 0; }
+	s->image = gpu_alloc_big(s->imageSize, s->alignment);
+	if (!s->image) { gx_tex_leftout++; e->data = 0; note_once("texture left out (no memory for it: drawn white)", t->format, "format %#x %ux%u at %#x, %u bytes", t->format, t->width, t->height, t->data, s->imageSize); return 0; }
 	if (e->bc) {   /* (its linear staging copy: tex_upload) */
 		e->stage = *s; e->stage.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED; e->stage.image = 0; e->stage.swizzle = 0;
 		GX2CalcSurfaceSizeAndAlignment(&e->stage);
@@ -615,13 +710,43 @@ static Tex *get_tex(const GfxTexture *t) {
 		for (int i = 0; i < 4; i++) sel[i] = k[sw][i] < 0 ? GX2_SQ_SEL_R : k[sw][i] > 0 ? GX2_SQ_SEL_1 : GX2_SQ_SEL_0;
 		e->tex.compMap = GX2_COMP_MAP(sel[0], sel[1], sel[2], sel[3]);
 	}
+	if (e->u16) {   /* the SWIZZLE4 mode as a component map: nibble k (R lowest, ABGR) is the surface's component k ^ 2 -- the console's
+		 * R4_G4_B4_A4 sees the value's two bytes the other way round (k and k ^ 1 gave wrong colours; k ^ 2 Angry Birds Trilogy's
+		 * menu as it should be, 2026-12-10). NATIV_GX2_U16_XOR=0..3: another order (diagnosis) */
+		static const int8_t m[8][4] = {{0, 1, 2, 3}, {2, 1, 0, 3}, {3, 2, 1, 0}, {1, 2, 3, 0}, {0, 1, 2, -1}, {2, 1, 0, -1}, {3, 2, 1, -1}, {1, 2, 3, -1}};
+		static int x = -1; if (x < 0) { const char *f = getenv("NATIV_GX2_U16_XOR"); x = f && *f >= '0' && *f <= '3' ? *f - '0' : 2; }
+		const int sw = (int)((t->format >> 12) & 7); uint32_t sel[4];
+		for (int i = 0; i < 4; i++) sel[i] = m[sw][i] < 0 ? GX2_SQ_SEL_1 : (uint32_t)(GX2_SQ_SEL_R + (m[sw][i] ^ x));
+		e->tex.compMap = GX2_COMP_MAP(sel[0], sel[1], sel[2], sel[3]);
+	}
 	GX2InitTextureRegs(&e->tex);
 	e->data = t->data; e->format = t->format; e->w = t->width; e->h = t->height; e->palette = t->palette;
 	e->checked = frame_no; e->sig = tex_sig(t);
+	{ const uint32_t bpp = (uint32_t)gfx_texture_bpp(t); e->span = bpp && !t->palette && (t->format & 0xff000000u) != 0x90000000u ? bpp * t->width * t->height : 0; }
 	note_once("texture format", t->format & 0xffff0000u, "%#x first at %ux%u, %s, %u mip levels (level 0 only)", t->format, t->width, t->height,
 	          ((t->u_mode >> 4) & 3) == 0 ? "linear" : ((t->u_mode >> 4) & 3) == 1 ? "swizzled" : "tiled", (unsigned)(t->v_mode >> 4) ? (unsigned)(t->v_mode >> 4) : 1u);
-	tex_upload(e, t);
+	tex_upload(e, t); scan_base(e);
 	return e;
+}
+/* (each present) the textures' whole bytes looked over, a few slices a frame: tex_sig's 16 samples miss a change between them, and
+ * Angry Birds Trilogy fills its 2048x2048 atlases after their first upload -- the caged birds stayed missing, 2026-12-10. A slice
+ * (1/32 of a texture) whose hash moved makes the texture upload again at its next use. A game's pack turns it on: NATIV_GX2_TEX_SCAN_KB=<KB a frame> (default 0: off) */
+static void tex_scan(void) {
+	static int at; const int32_t budget = scan_budget();
+	if (!budget || !ntex) return;
+	int32_t left = budget;
+	for (int tries = 0; tries < ntex && left > 0; tries++, at = (at + 1) % ntex) {
+		Tex *e = &texs[at % ntex];
+		if (!e->data || !e->span || e->span < 4096) continue;
+		const uint32_t sl = (e->span / 32u) & ~3u;
+		while (e->scan_at < 32 && left > 0) {
+			const uint32_t h = scan_slice(e, e->scan_at);
+			if (e->scan_ok && e->scan_h[e->scan_at] != h) { e->sig ^= 0x5a5a5a5au; static int nlog; if (nlog < 40) { nlog++; fprintf(stderr, "gx2: texture %#x %ux%u format %#x changed where its samples didn't see (part %u): uploaded again\n", e->data, e->w, e->h, e->format, e->scan_at); } }   /* (a change since the last pass: uploaded again at its next use; the first pass only records) */
+			e->scan_h[e->scan_at++] = h; left -= (int32_t)sl;
+		}
+		if (e->scan_at < 32) return;   /* (the rest of it next frame) */
+		e->scan_at = 0; e->scan_ok = 1;
+	}
 }
 static GX2TexClampMode clamp_mode(int m) { switch (m & 15) { case 0: case 4: return GX2_TEX_CLAMP_MODE_WRAP; case 1: return GX2_TEX_CLAMP_MODE_MIRROR; default: return GX2_TEX_CLAMP_MODE_CLAMP; } }
 
@@ -1156,7 +1281,7 @@ static GX2Texture *bind_tex(const GfxTexture *t, Tex **e, uint32_t *gamma) {   /
 			s->format = GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8; s->aa = GX2_AA_MODE1X;
 			s->use = GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER; s->tileMode = GX2_TILE_MODE_DEFAULT;
 			GX2CalcSurfaceSizeAndAlignment(s);
-			s->image = gpu_alloc(s->imageSize, s->alignment);
+			s->image = gpu_alloc_big(s->imageSize, s->alignment);
 			if (!s->image) { al[k].addr = 0; break; }
 			memset(s->image, 0, s->imageSize); DCFlushRange(s->image, s->imageSize);
 			al[k].tex.viewNumMips = 1; al[k].tex.viewNumSlices = 1;
@@ -1251,12 +1376,16 @@ static void vc_sweep(void) {   /* (each present) the retired buffers old enough,
 	 * block 64 -> 8 MB -- and after 12 minutes of play the console hung */
 	if (frame_no % 15 == 0) {
 		{ const uint32_t nf = tex_evict(900); if (nf && log_on()) fprintf(stderr, "gx2: %u textures unused for 30 s freed\n", nf); }
-		void *t32 = MEMAllocFromDefaultHeapEx(32u << 20, 64);
+		/* (with the texture pool the heap keeps the rest: 8 and 4 MB asked for instead; a texture the full pool sent to the heap
+		 * frees the 2 s unused ones too) */
+		const uint32_t hi_mb = pb_base ? 8u : 32u, lo_mb = pb_base ? 4u : 16u;
+		if (pb_full) { pb_full = 0; const uint32_t nf = tex_evict(60); if (nf) fprintf(stderr, "gx2: texture pool full: %u textures unused for 2 s freed\n", nf); }
+		void *t32 = MEMAllocFromDefaultHeapEx(hi_mb << 20, 64);
 		if (t32) MEMFreeToDefaultHeap(t32);
-		else { const uint32_t nf = tex_evict(60); if (nf) fprintf(stderr, "gx2: memory getting low (no 32 MB block): %u textures unused for 2 s freed\n", nf); }
-		void *t = MEMAllocFromDefaultHeapEx(16u << 20, 64);
+		else { const uint32_t nf = tex_evict(60); if (nf) fprintf(stderr, "gx2: memory getting low (no %u MB block): %u textures unused for 2 s freed\n", hi_mb, nf); }
+		void *t = MEMAllocFromDefaultHeapEx(lo_mb << 20, 64);
 		if (t) MEMFreeToDefaultHeap(t);
-		else { const uint32_t nf = tex_evict(15); if (nf) fprintf(stderr, "gx2: memory low (no 16 MB block): %u textures unused for 0.5 s freed\n", nf); }
+		else { const uint32_t nf = tex_evict(15); if (nf) fprintf(stderr, "gx2: memory low (no %u MB block): %u textures unused for 0.5 s freed\n", lo_mb, nf); }
 		if (!t && eff > (6u << 20)) {
 			const uint32_t was = eff; eff = (vc_bytes > (4u << 20) ? vc_bytes - (4u << 20) : 0); if (eff > was - (4u << 20)) eff = was - (4u << 20); if (eff < (6u << 20)) eff = 6u << 20;
 			fprintf(stderr, "gx2: memory low (no 16 MB block): vertex/index caches %u MB, budget %u -> %u MB\n", vc_bytes >> 20, was >> 20, eff >> 20);
@@ -1860,7 +1989,7 @@ static void w_present(uint32_t base, uint32_t width, uint32_t height, uint32_t p
 		const int every = prof_every();
 		if (every > 0 && pg.frames && pg.frames % (uint64_t)every == 0) prof_report();
 		STAGE("present: sweep"); GH_SWEEP();
-		vc_sweep(); STAGE("-");
+		vc_sweep(); tex_scan(); STAGE("-");
 	}
 }
 void gfx_gpu_frame_queued(void) {}

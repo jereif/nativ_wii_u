@@ -308,6 +308,7 @@ int gfx_texture_cube_levels(const GfxTexture *t);   /* a cube's levels per face 
  * software decoder reads them (layout at block granularity): the GPU backend uploads these to a
  * BC texture instead of decoding. Returns the block size (8/16), 0 for other formats. */
 int gfx_texture_blocks(const GfxTexture *t, uint8_t *out);
+void gfx_texture_texels16(const GfxTexture *t, uint16_t *out, uint32_t pitch);   /* 16-bit texels in row order, rows `pitch` texels apart */
 /* gfx_soft.c's colour-target format encode/decode (565, U2F10F10F10, F16, F32, plain RGBA8 variants
  * and their channel-order swizzles), bulk and format-aware, reusing target_read_of/target_write_of
  * exactly -- for gfx_gpu.c's guest-memory round trip and RECOMP_GFX_CHECK; see their definitions.

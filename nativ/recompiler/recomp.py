@@ -2046,6 +2046,18 @@ def main():
     def decode(spans, arm_mode):
         """linear decode of a function's spans; undecodable bytes (literal pools) are skipped"""
         dis, step = (md_arm, 4) if arm_mode else (md, 2)
+        if arm_mode:
+            # ARM instructions are whole words: spans the analysis cut on halfwords (it read the function as Thumb) are
+            # widened to their words and merged -- a word split across two spans decoded in neither, and the
+            # instruction was dropped (Angry Birds Trilogy's "add r0, r5, #0x2a0" at 0x813fe1ec: a null pointer at
+            # start-up, 2026-12-10)
+            w = []
+            for lo, hi in sorted((lo & ~3, hi | 3) for lo, hi in spans):
+                if w and lo <= w[-1][1] + 1:
+                    w[-1][1] = max(w[-1][1], hi)
+                else:
+                    w.append([lo, hi])
+            spans = w
         insns = []
         for lo, hi in spans:
             c = code(lo, hi + 1)
@@ -2132,6 +2144,14 @@ def main():
             if e in arm or e not in by_entry or e & 3:
                 continue
             arm.add(e)
+            if e not in known_arm:
+                # the analysis read this function as Thumb, so its chunks are a Thumb decode's (bits of halfwords and
+                # holes): its ARM body is the code from its entry to the next entry. Angry Birds Trilogy's fn_813fdf44
+                # stopped at a Thumb chunk's end, 0x813fe21b, and ran into stray words: a store through null at
+                # start-up (2026-12-10)
+                k = bisect.bisect_right(sorted_entries, e)
+                nxt = sorted_entries[k] if k < len(sorted_entries) else e + 0x4000
+                fspans[e] = [[e, min(nxt, e + 0x10000) - 1]]
             f = Fn(e, decode(fspans[e], True), eset, arm=True)
             by_entry[e] = f
             todo.extend(t for t in calls(f, "bl") if t in by_entry)

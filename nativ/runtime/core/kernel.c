@@ -2158,9 +2158,13 @@ static void h_get_module_info(Cpu *c) {
 	}
 	RET(0);
 }
+/* GetModuleInfoByAddr (address, info): the main module's info, as GetModuleInfo gives it. It was an unimplemented import
+ * returning 0 with the info untouched: Angry Birds Trilogy's libc read its TLS fields (+0x48..) from stack garbage and
+ * set up a TLS block from them, a DSI at start-up (2026-12-10). Zeroed, they say no TLS: the host owns it (__tls_get_addr) */
+static void h_get_module_info_by_addr(Cpu *c) { c->r[0] = 0x40010000u; h_get_module_info(c); }
 const HleEntry hle_kernel[] = {
 	{"sceKernelGetRandomNumber", h_random_number},
-	{"sceKernelLoadStartModule", h_load_start_module}, {"sceKernelGetModuleList", h_get_module_list}, {"sceKernelGetModuleInfo", h_get_module_info},
+	{"sceKernelLoadStartModule", h_load_start_module}, {"sceKernelGetModuleList", h_get_module_list}, {"sceKernelGetModuleInfo", h_get_module_info}, {"sceKernelGetModuleInfoByAddr", h_get_module_info_by_addr},
 	{"sceKernelCreateTimer", h_create_timer}, {"sceKernelDeleteTimer", h_delete_timer}, {"sceKernelOpenTimer", h_open_timer}, {"sceKernelCloseTimer", h_close_timer},
 	{"sceKernelStartTimer", h_start_timer}, {"sceKernelStopTimer", h_stop_timer},
 	{"sceKernelGetTimerTime", h_get_timer_time}, {"sceKernelGetTimerTimeWide", h_get_timer_time_wide},

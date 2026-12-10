@@ -902,6 +902,12 @@ void gfx_texture_face(const GfxTexture *t, int face, GfxTexture *out) {
  * layout at block granularity, the linear stride rule counted in blocks), so the GPU sees the very
  * blocks the software decoder would have read. `t` is one level or face (gfx_texture_level/face).
  * Returns the block size, 0 for any other format (nothing written). */
+/* a 16-bit-a-texel texture's level 0 as its 16-bit values (as the Vita reads them: little-endian), in row order, each row
+ * at `pitch` texels -- texel_raw's addressing (Morton, tiled or linear). For a GPU keeping U4U4U4U4 & co. as 16-bit surfaces */
+void gfx_texture_texels16(const GfxTexture *t, uint16_t *out, uint32_t pitch) {
+	const uint32_t w = t->width ? t->width : 1, h = t->height ? t->height : 1;
+	for (uint32_t y = 0; y < h; y++) for (uint32_t x = 0; x < w; x++) out[(size_t)y * pitch + x] = RD16(t->data + 2u * texel_index(t, x, y));
+}
 int gfx_texture_blocks(const GfxTexture *t, uint8_t *out) {
 	uint32_t base = t->format & 0xff000000u;
 	uint32_t bsz = bc_block_bytes(base);

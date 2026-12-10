@@ -1,0 +1,20 @@
+# Angry Birds Trilogy (PCSE00322): started from the pack packs.py generate made, then edited by hand. Experimental: no hooks.
+# Code over 32 MiB (47 MB): an installable title like Hotline Miami (NATIV_BIG_TEXT=1). As a plain .rpx the console showed "abort called!" (2026-12-09).
+NAME = "Angry Birds Trilogy"
+TIER = "experimental"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libscemp4 libsceavplayer"
+
+[versions."1.00"]
+sha256 = "b9095517f6b71505a9957c1fa21f812a8c1f5a20711080ace4a68f54710ac13a"
+status = "supported"
+
+# The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSE00322 show|launch|build|push
+[wiiu]
+APP = "angrybirds"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+# Its own memory settings (2026-12-10): 2048x2048 atlases ran the heap dry or broke it up -- a texture pool (TEX_POOL_MB), U4U4U4U4
+# kept 16-bit (U16), three copies only of textures up to 4 MB (TRIPLE_MAX_MB), atlases filled after their upload seen (TEX_SCAN_KB).
+# Open: some caged birds missing, the PC build the same (the recompiled game, not the Wii U's drawing).
+RUN_ENV = "NATIV_GX2_FETCH_SYNC=1 NATIV_CORE_OTHER=012 NATIV_GX2_ARENA_MB=8 NATIV_GX2_VCACHE_MB=1 NATIV_WIIU_HOST_MB=248 NATIV_GX2_TEX_POOL_MB=96 NATIV_GX2_U16=1 NATIV_GX2_TRIPLE_MAX_MB=4 NATIV_GX2_TEX_SCAN_KB=1024"

@@ -80,9 +80,16 @@ static void poll(void) {
 			} else rear_mode = rear_down = 0;
 		}
 		VPADTouchData tp;
-		VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &st.tpNormal);   /* (854x480 on the GamePad's screen) */
-		touch_down = st.tpNormal.touched && !st.tpNormal.validity;
-		if (touch_down) { touch_x = (int)tp.x * 1920 / 854; touch_y = (int)tp.y * 1088 / 480; }
+		VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &st.tpNormal);   /* (1280x720, not the screen's 854x480: read as 854x480 every touch landed 1.5x right and down, 2026-12-10; VPADGetTPCalibratedPointEx kept the title from starting at all) */
+		/* a touch lasts at least 100 ms, and a sample of it with an invalid position keeps the last one: a tap on the GamePad
+		 * gave the game one frame down (its first and last samples invalid), and Angry Birds Trilogy's buttons never saw a
+		 * press (2026-12-10) */
+		{	static OSTime began;
+			if (st.tpNormal.touched) {
+				if (!touch_down) began = now;
+				if (!st.tpNormal.validity) { touch_x = (int)tp.x * 1920 / 1280; touch_y = (int)tp.y * 1088 / 720; if (touch_x > 1919) touch_x = 1919; if (touch_y > 1087) touch_y = 1087; touch_down = 1; }
+			} else if (touch_down && now - began >= (OSTime)OSMillisecondsToTicks(100)) touch_down = 0;
+		}
 		static int off = -1, logn = -1; if (off < 0) { const char *e = getenv("NATIV_INPUT_OFF"); off = e && *e == '1'; e = getenv("NATIV_INPUT_LOG"); logn = e && *e == '1' ? 200 : 0; }
 		static uint32_t lb = ~0u; static uint8_t ls[4]; static int lt = -1;   /* (NATIV_INPUT_LOG=1: each change of the pad's state, the first 200) */
 		if (logn > 0 && (b != lb || memcmp(ls, sticks, 4) || touch_down != lt)) {

@@ -23,6 +23,7 @@ All optimizations were benchmarked and verified on real console hardware using *
 | **Persona 4 Golden** (`PCSE00120`) | Playable, slow in 3D | 30 fps menus, 11–26 fps in 3D |
 | **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Reaches gameplay, **not comfortable to play** | ~12 fps in the jungle |
 | **Hotline Miami** (`PCSE00249`) | Playable (installed as a channel: its code is too big for a plain `.rpx`) | 30 fps |
+| **Angry Birds Trilogy** (`PCSE00322`) | Partly playable (installed as a channel; menus, touch and levels work, some birds in cages are missing — a recompiler bug, the PC build too) | 30 fps |
 | **Mortal Kombat** (`PCSE00023`) | **Unstable**, pending fixes: fighters vanish during attacks, parts of stages missing or black, sound effects too high-pitched | 35–49 fps in fights |
 
 Only parts of each game have been played; none has been tested from start to finish.
