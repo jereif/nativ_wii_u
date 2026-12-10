@@ -118,7 +118,7 @@ static void h_np_check_callback(Cpu *c) {
 	pthread_mutex_lock(&np_lock);
 	uint32_t cb = state_pending ? state_cb : 0, arg = state_arg; state_pending = 0;
 	pthread_mutex_unlock(&np_lock);
-	if (cb) { if (np_log()) fprintf(stderr, "    np: service state ONLINE -> callback %#x\n", cb); guest_call4(c, cb, 3, arg, 0, 0); }
+	if (cb) { if (np_log()) fprintf(stderr, "    np: service state ONLINE -> callback %#x\n", cb); guest_call4(c, cb, 3, arg, arg, 0); }
 	for (int i = 0; i < MAXAUTH; i++) {
 		pthread_mutex_lock(&np_lock);
 		int go = auths[i].used && auths[i].pending; uint32_t acb = auths[i].cb, aarg = auths[i].arg, sz = auths[i].size; auths[i].pending = 0;
@@ -344,7 +344,7 @@ static void h_np_offline_check_callback(Cpu *c) {
 	pthread_mutex_lock(&np_lock);
 	uint32_t cb = state_pending ? state_cb : 0, arg = state_arg; state_pending = 0;
 	pthread_mutex_unlock(&np_lock);
-	if (cb) { if (np_log()) fprintf(stderr, "    np: service state SIGNED_OUT -> callback %#x\n", cb); guest_call4(c, cb, 1, arg, 0, 0); }
+	if (cb) { if (np_log()) fprintf(stderr, "    np: service state SIGNED_OUT -> callback %#x\n", cb); guest_call4(c, cb, 1, arg, arg, 0); }
 	RET(0);
 }
 const HleEntry hle_np_offline[] = {

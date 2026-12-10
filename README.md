@@ -22,9 +22,12 @@ All optimizations were benchmarked and verified on real console hardware using *
 | **God of War** (`PCSF00438-gow1`) | Playable | 17–30 fps |
 | **Persona 4 Golden** (`PCSE00120`) | Playable, slow in 3D | 30 fps menus, 11–26 fps in 3D |
 | **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Reaches gameplay, **not comfortable to play** | ~12 fps in the jungle |
+| **Hotline Miami** (`PCSE00249`) | Playable (installed as a channel: its code is too big for a plain `.rpx`) | 30 fps |
 | **Mortal Kombat** (`PCSE00023`) | **Unstable**, pending fixes: fighters vanish during attacks, parts of stages missing or black, sound effects too high-pitched | 35–49 fps in fights |
 
 Only parts of each game have been played; none has been tested from start to finish.
+
+**Heavy 3D games and unofficial ports will most likely not work on the Wii U.** Metal Gear Solid 3 already stays near 12 fps in the jungle, so bigger 3D games such as Uncharted are not expected to be playable. Unofficial ports and fan ports (for example the Android loader for GTA San Andreas, or the Unity port of Hollow Knight, whose code is far too large) do not fit this recompiler or the console's memory. The best candidates are lighter games, mostly 2D or simple 3D.
 
 ---
 

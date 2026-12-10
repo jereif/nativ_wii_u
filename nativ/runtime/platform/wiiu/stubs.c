@@ -24,7 +24,26 @@ static const HleEntry none[] = {{0, 0}};
 const HleEntry *const hle_wiiu_none = none;
 #define EMPTY_TABLE(n) const HleEntry n[] = {{0, 0}};
 EMPTY_TABLE(hle_gesture) EMPTY_TABLE(hle_camera) EMPTY_TABLE(hle_audioin)
-EMPTY_TABLE(hle_net) EMPTY_TABLE(hle_np) EMPTY_TABLE(hle_np_offline) EMPTY_TABLE(hle_http) EMPTY_TABLE(hle_ssl_local)
+EMPTY_TABLE(hle_net) EMPTY_TABLE(hle_np) EMPTY_TABLE(hle_http) EMPTY_TABLE(hle_ssl_local)
+/* ---- PSN, offline (net/np.c's hle_np_offline, which the Wii U build leaves out): the service state reads SIGNED_OUT (1) and the
+ * state callback a game registers hears it once, at the next sceNpCheckCallback. Hotline Miami registers one and stays on its first
+ * screen without it (2026-12-09) */
+static uint32_t np_cb, np_arg; static int np_pending;
+static void h_np_ok(Cpu *c) { RET(0); }
+static void h_np_state(Cpu *c) { if (A0) WR32(A0, 1); RET(0); }
+static void h_np_register(Cpu *c) { np_cb = A0; np_arg = A1; np_pending = A0 != 0; RET(0); }
+static void h_np_unregister(Cpu *c) { np_cb = 0; np_pending = 0; RET(0); }
+static void h_np_check(Cpu *c) {
+	uint32_t cb = np_pending ? np_cb : 0, arg = np_arg; np_pending = 0;
+	if (cb) { fprintf(stderr, "    np: service state SIGNED_OUT -> callback %#x\n", cb); guest_call4(c, cb, 1, arg, arg, 0); }   /* (Hotline Miami reads its user data from the THIRD argument) */
+	RET(0);
+}
+const HleEntry hle_np_offline[] = {
+	{"sceNpInit", h_np_ok}, {"sceNpTerm", h_np_ok}, {"sceNpGetServiceState", h_np_state},
+	{"sceNpRegisterServiceStateCallback", h_np_register}, {"sceNpUnregisterServiceStateCallback", h_np_unregister},
+	{"sceNpCheckCallback", h_np_check},
+	{0, 0},
+};
 
 /* (display.c's: the guest clock, vblanks, sceAudioOut, sceCtrl/sceTouch/sceMotion -- compiled for the Wii U since phase 3) */
 

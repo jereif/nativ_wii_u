@@ -304,9 +304,9 @@ static void push(int type, void *p) {
 }
 
 /* ---------------------------------------------------------------- render targets and depth buffers */
-typedef struct { uint32_t addr, w, h; GX2Texture tex; GX2ColorBuffer cb; int fresh; int drawn; } Target;   /* drawn: rendered to since its texture's caches were last invalidated */
+typedef struct { uint32_t addr, w, h; GX2Texture tex; GX2ColorBuffer cb; int fresh; int drawn; uint32_t used; } Target;   /* drawn: rendered to since its texture's caches were last invalidated */
 typedef struct { uint32_t addr, w, h; Target *t; void *img; GX2Texture tex; GX2ColorBuffer cb; int copy_tex; uint32_t copy_scene; } TargetAlias;
-typedef struct { uint32_t key, w, h; GX2DepthBuffer db; GX2Texture tex; uint32_t conv_scene; } Depth;   /* tex: its depth as a texture (R = depth, X8U24's reading), made from db when a draw samples it */
+typedef struct { uint32_t key, w, h; GX2DepthBuffer db; GX2Texture tex; uint32_t conv_scene; uint32_t used; } Depth;   /* tex: its depth as a texture (R = depth, X8U24's reading), made from db when a draw samples it */
 #define NTARGETS 64
 static Target targets[NTARGETS]; static int ntargets;
 static Depth depths[NTARGETS]; static int ndepths;
@@ -325,10 +325,26 @@ static uint32_t scaled(uint32_t w, uint32_t v) {   /* a dimension v of a target 
 	}
 	return from && w == (uint32_t)from ? (v * (uint32_t)to + (uint32_t)from / 2u) / (uint32_t)from : v;
 }
+/* (2026-12-09) targets and depth buffers neither drawn to nor sampled for TARGET_IDLE frames freed, their slots reused: a game that
+ * makes its render targets at new sizes (Hotline Miami, at each respawn: 11 targets, then 33) filled the console's heap with
+ * dead ones -- its largest block from 64 MB to 2 MB, then its textures drawn white. Ten seconds on, no queued command or GPU
+ * read still holds one; one sampled again later is made again, cleared */
+#define TARGET_IDLE 300u
+static void targets_sweep(void) {
+	static uint32_t last; if (frame_no - last < 30u) return; last = frame_no;
+	uint32_t nt = 0, nd = 0;
+	for (int i = 0; i < ntargets; i++) { Target *t = &targets[i];
+		if (t->tex.surface.image && frame_no - t->used > TARGET_IDLE) { MEMFreeToDefaultHeap(t->tex.surface.image); memset(t, 0, sizeof *t); nt++; } }
+	for (int i = 0; i < ndepths; i++) { Depth *d = &depths[i];
+		if (d->db.surface.image && frame_no - d->used > TARGET_IDLE) { MEMFreeToDefaultHeap(d->db.surface.image); if (d->tex.surface.image) MEMFreeToDefaultHeap(d->tex.surface.image); memset(d, 0, sizeof *d); nd++; } }
+	if (nt || nd) fprintf(stderr, "gx2: %u targets and %u depth buffers unused for 10 s freed\n", nt, nd);
+}
 static Target *get_target(uint32_t addr, uint32_t w, uint32_t h) {
-	for (int i = 0; i < ntargets; i++) if (targets[i].addr == addr && targets[i].w == w && targets[i].h == h) return &targets[i];
-	if (ntargets == NTARGETS) return 0;
-	Target *t = &targets[ntargets];
+	for (int i = 0; i < ntargets; i++) if (targets[i].addr == addr && targets[i].w == w && targets[i].h == h && targets[i].tex.surface.image) { targets[i].used = frame_no; return &targets[i]; }
+	targets_sweep();
+	Target *t = 0;
+	for (int i = 0; i < ntargets && !t; i++) if (!targets[i].tex.surface.image) t = &targets[i];   /* (a slot targets_sweep freed) */
+	if (!t) { if (ntargets == NTARGETS) return 0; t = &targets[ntargets++]; }
 	memset(t, 0, sizeof *t);
 	GX2Surface *s = &t->tex.surface;
 	s->dim = GX2_SURFACE_DIM_TEXTURE_2D; s->width = scaled(w, w); s->height = scaled(w, h); s->depth = 1; s->mipLevels = 1;
@@ -336,22 +352,23 @@ static Target *get_target(uint32_t addr, uint32_t w, uint32_t h) {
 	s->use = GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER; s->tileMode = GX2_TILE_MODE_DEFAULT;
 	GX2CalcSurfaceSizeAndAlignment(s);
 	s->image = gpu_alloc(s->imageSize, s->alignment);
-	if (!s->image) { fprintf(stderr, "gx2: no memory for a %ux%u target\n", w, h); return 0; }
+	if (!s->image) { fprintf(stderr, "gx2: no memory for a %ux%u target\n", w, h); memset(t, 0, sizeof *t); return 0; }
 	DCFlushRange(s->image, s->imageSize);
 	t->tex.viewNumMips = 1; t->tex.viewNumSlices = 1;
 	t->tex.compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_G, GX2_SQ_SEL_B, GX2_SQ_SEL_A);
 	GX2InitTextureRegs(&t->tex);
 	t->cb.surface = *s; t->cb.viewNumSlices = 1;
 	GX2InitColorBufferRegs(&t->cb);
-	t->addr = addr; t->w = w; t->h = h; t->fresh = 1;
-	ntargets++;
+	t->addr = addr; t->w = w; t->h = h; t->fresh = 1; t->used = frame_no;
 	if (log_on()) fprintf(stderr, "gx2: target %#x %ux%u\n", addr, w, h);
 	return t;
 }
 static Depth *get_depth(uint32_t key, uint32_t w, uint32_t h) {
-	for (int i = 0; i < ndepths; i++) if (depths[i].key == key && depths[i].w == w && depths[i].h == h) return &depths[i];
-	if (ndepths == NTARGETS) return 0;
-	Depth *d = &depths[ndepths];
+	for (int i = 0; i < ndepths; i++) if (depths[i].key == key && depths[i].w == w && depths[i].h == h && depths[i].db.surface.image) { depths[i].used = frame_no; return &depths[i]; }
+	targets_sweep();
+	Depth *d = 0;
+	for (int i = 0; i < ndepths && !d; i++) if (!depths[i].db.surface.image) d = &depths[i];
+	if (!d) { if (ndepths == NTARGETS) return 0; d = &depths[ndepths++]; }
 	memset(d, 0, sizeof *d);
 	GX2Surface *s = &d->db.surface;
 	s->dim = GX2_SURFACE_DIM_TEXTURE_2D; s->width = scaled(w, w); s->height = scaled(w, h); s->depth = 1; s->mipLevels = 1;
@@ -359,7 +376,7 @@ static Depth *get_depth(uint32_t key, uint32_t w, uint32_t h) {
 	s->use = GX2_SURFACE_USE_DEPTH_BUFFER | GX2_SURFACE_USE_TEXTURE; s->tileMode = GX2_TILE_MODE_DEFAULT;
 	GX2CalcSurfaceSizeAndAlignment(s);
 	s->image = gpu_alloc(s->imageSize, s->alignment);
-	if (!s->image) return 0;
+	if (!s->image) { memset(d, 0, sizeof *d); return 0; }
 	d->db.viewNumSlices = 1; d->db.depthClear = 1.0f;
 	GX2InitDepthBufferRegs(&d->db);
 	GX2InitDepthBufferHiZEnable(&d->db, FALSE);
@@ -369,7 +386,7 @@ static Depth *get_depth(uint32_t key, uint32_t w, uint32_t h) {
 	d->tex.viewNumMips = 1; d->tex.viewNumSlices = 1;
 	d->tex.compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_R, GX2_SQ_SEL_R, GX2_SQ_SEL_1);
 	GX2InitTextureRegs(&d->tex);
-	d->key = key; d->w = w; d->h = h; ndepths++;
+	d->key = key; d->w = w; d->h = h; d->used = frame_no;
 	return d;
 }
 
@@ -1106,15 +1123,16 @@ static GX2Texture *bind_tex(const GfxTexture *t, Tex **e, uint32_t *gamma) {   /
 	for (int i = 0; i < ndepths; i++) if (depths[i].key == t->data && depths[i].w == t->width && depths[i].h == t->height && depths[i].tex.surface.image) {
 		/* a depth buffer sampled (X8U24): its GPU depth into its texture, once a scene */
 		if (dbg_nodepthtex) return &dummy_tex;
+		depths[i].used = frame_no;
 		if (depths[i].conv_scene != scene_serial) { depths[i].conv_scene = scene_serial; push(C_DEPTHTEX, &depths[i]); }
 		return &depths[i].tex;
 	}
-	for (int i = 0; i < ntargets; i++) if (targets[i].addr == t->data && targets[i].w == t->width && targets[i].h == t->height) return &targets[i].tex;
+	for (int i = 0; i < ntargets; i++) if (targets[i].addr == t->data && targets[i].w == t->width && targets[i].h == t->height && targets[i].tex.surface.image) { targets[i].used = frame_no; return &targets[i].tex; }
 	/* a texture that starts at a target but is sampled at another size (a power-of-two texture over a 192x128 target, say):
 	 * a view of the target's surface at the texture's size, the target's own pitch -- not guest memory, which the console's
 	 * GPU never writes (it read as garbage: the bloom added it over the whole frame, a white screen, 2026-11-30) */
 	for (int i = 0; i < ntargets; i++) if (targets[i].addr == t->data && targets[i].tex.surface.image) {
-		Target *tg = &targets[i];
+		Target *tg = &targets[i]; tg->used = frame_no;
 		static TargetAlias al[32]; static int nal;
 		for (int k = 0; k < nal; k++) if (al[k].addr == t->data && al[k].w == t->width && al[k].h == t->height && al[k].t == tg && al[k].img == tg->tex.surface.image) {
 			if (al[k].copy_tex && al[k].copy_scene != scene_serial) { al[k].copy_scene = scene_serial; push(C_TARGCOPY, &al[k]); }

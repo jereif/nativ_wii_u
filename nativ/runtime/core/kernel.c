@@ -763,6 +763,8 @@ static void h_change_priority(Cpu *c) {   /* (uid, priority): the scheduler (REC
 	sched_set_prio(t, priority_of(A1));   /* last: it may hand the caller's slot over */
 }
 static void h_thread_affinity(Cpu *c) { Thread *t = thread_of(A0); if (!t) { RET(E_UNKNOWN_THREAD_ID); return; } RET(t->affinity ? t->affinity : 0x70000); }
+/* GetThreadCpuAffinityMask2 (thread, 0 = the caller): the same answer, and 0x70000 (all three cores) for a thread that has none set. It was an unimplemented import returning 0, and Hotline Miami's thread creation, which adds 0x40 to the priority unless the mask is 0x70000, then asked for a real-time priority it refuses: its LoadingThread was never made (2026-12-09) */
+static void h_thread_affinity2(Cpu *c) { Thread *t = A0 ? thread_of(A0) : 0; RET(t && t->affinity ? t->affinity : 0x70000); }
 static void h_change_affinity(Cpu *c) { Thread *t = thread_of(A0); if (!t) { RET(E_UNKNOWN_THREAD_ID); return; } RET(0); sched_set_affinity(t, A1); }   /* the scheduler applies it (RECOMP_SCHED=vita) */
 static void h_zero_ok(Cpu *c) { RET(0); }   /* ChangeThreadVfpException, CloseSema/CloseMutex: nothing to apply */
 static void h_exit_process(Cpu *c) { fprintf(stderr, "process exited (sceKernelExitProcess %#x)\n", A0); fflush(stderr); exit(0); }
@@ -2182,7 +2184,7 @@ const HleEntry hle_kernel[] = {
 	{"sceKernelGetThreadExitStatus", h_thread_exit_status}, {"sceKernelDeleteThread", h_delete_thread},
 	{"sceKernelDelayThread", h_delay}, {"sceKernelDelayThreadCB", h_delay_cb},
 	{"sceKernelGetThreadInfo", h_thread_info}, {"sceKernelGetThreadCurrentPriority", h_thread_current_priority},
-	{"sceKernelChangeThreadPriority", h_change_priority}, {"sceKernelGetThreadCpuAffinityMask", h_thread_affinity},
+	{"sceKernelChangeThreadPriority", h_change_priority}, {"sceKernelGetThreadCpuAffinityMask", h_thread_affinity}, {"sceKernelGetThreadCpuAffinityMask2", h_thread_affinity2},
 	{"sceKernelChangeThreadCpuAffinityMask", h_change_affinity}, {"sceKernelChangeThreadVfpException", h_zero_ok},
 	{"sceKernelRegisterThreadEventHandler", h_register_thread_event}, {"sceKernelUnregisterThreadEventHandler", h_unregister_thread_event},
 	{"sceKernelExitProcess", h_exit_process}, {"sceKernelCallModuleExit", h_exit_process}, {"sceKernelCallAbortHandler", h_abort_handler},

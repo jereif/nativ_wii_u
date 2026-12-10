@@ -1,0 +1,17 @@
+# Hotline Miami (PCSE00249): started from the pack packs.py generate made, then edited by hand. Experimental: no hooks.
+# Code over 32 MiB (117 MB): an installable title like Mortal Kombat (NATIV_BIG_TEXT=1). As a plain .rpx the console shows error 160-2200 (2026-12-09).
+NAME = "Hotline Miami"
+TIER = "experimental"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2"
+
+[versions."1.00"]
+sha256 = "cd4af33a9272446ec796e5a57bead532dc92f65b6a861df4a86a7bfc4ee10c33"
+status = "supported"
+
+# The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSE00249 show|launch|build|push
+[wiiu]
+APP = "hotline"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+RUN_ENV = "NATIV_GX2_FETCH_SYNC=1 NATIV_CORE_OTHER=012 NATIV_GX2_ARENA_MB=8 NATIV_GX2_VCACHE_MB=1 NATIV_WIIU_HOST_MB=224"
