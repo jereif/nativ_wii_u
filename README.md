@@ -5,6 +5,9 @@
 > [!WARNING]
 > **Experimental repository:** every game here is **experimental** (expect possible crashes, hangs while loading, long pauses the first time shaders are compiled, graphical glitches or low frame rates). Use for testing and development only.
 
+> [!WARNING]
+> **Cemu (Wii U emulator):** the games are quite unstable in Cemu, so **testing them there is not recommended**. Everything is tested and tuned on a real Wii U with Aroma.
+
 > [!NOTE]
 > This project, its Wii U port, optimizations, and documentation were developed with **AI assistance (Antigravity / Gemini, and Claude)** alongside real-hardware testing and debugging.
 
