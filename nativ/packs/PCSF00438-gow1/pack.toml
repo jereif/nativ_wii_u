@@ -17,6 +17,13 @@ status = "supported"
 # (heights +-128, spikes; 2026-12-08). If a timed action fails at low fps (GoW II's cave wall did on the real clock), look here.
 [wiiu]
 APP = "gow1"
+# its channel (tools/wup/make_title.py) and whether the converter offers it
+CHANNEL_ID = "0005000010474F31"
+CHANNEL_NAME = "God of War"
+CHANNEL_CODE = "GOW1"
+DATA_FROM = "PCSF00438"
+DATA_SKIP = "gow2.self exec/gow2_psp2_ exec/_movies/PSP2/gow2/"
+CONVERTER = "tested"
 VARIANT = "abi"
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
 BUILD_ENV = "NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 NATIV_HOT_O3=mod_libgxm_es4_part0,mod_libgxm_es4_part1"

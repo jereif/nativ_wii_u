@@ -44,7 +44,8 @@ static int find(OSDynLoad_Module m, const char *name, void *out) { return OSDynL
 static int load(void) {
 	if (state) return state > 0;
 	state = -1;
-	static const char *const names[] = { "~/wiiu/libs/nativ_shaders.rpl", "nativ_shaders" };
+	/* (2026-12-11) the channel's own copy first (its code folder, make_title.py puts it there), then the card's */
+	static const char *const names[] = { "nativ_shaders", "~/wiiu/libs/nativ_shaders.rpl" };
 	OSDynLoad_Module m = 0; OSDynLoad_Error e = 0; const char *from = 0;
 	for (int i = 0; i < 2 && !from; i++) {
 		fprintf(stderr, "gx2: loading %s...\n", names[i]);
@@ -52,7 +53,7 @@ static int load(void) {
 		fprintf(stderr, "gx2: OSDynLoad_Acquire %s: %#x\n", names[i], (unsigned)e);
 		if (e == OS_DYNLOAD_OK) from = names[i];
 	}
-	if (!from) { fprintf(stderr, "gx2: nativ_shaders.rpl didn't load: new shaders can't be compiled (put it in sd:/wiiu/libs/)\n"); return 0; }
+	if (!from) { fprintf(stderr, "gx2: nativ_shaders.rpl didn't load: new shaders can't be compiled (not in the channel's code folder nor sd:/wiiu/libs/)\n"); return 0; }
 	const int ok = find(m, "ns_rpl_to_glsl", &p_glsl) && find(m, "ns_rpl_free", &p_free) && find(m, "InitGLSLCompiler", &p_init)
 	            && find(m, "GetGLSLCompilerVersion", &p_version) && find(m, "CompileVertexShader", &p_vs)
 	            && find(m, "CompilePixelShader", &p_ps) && find(m, "gx2_write_gsh", &p_gsh);

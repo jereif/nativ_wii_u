@@ -582,7 +582,10 @@ def cmd_import(g, src):
         os.makedirs(app0, exist_ok=True)
         run([PY, os.path.join(DECRYPT, "fself2elf.py"), src, os.path.join(W, "elf")])
         if os.path.isdir(os.path.join(src, "sce_module")): run([PY, os.path.join(DECRYPT, "fself2elf.py"), os.path.join(src, "sce_module"), os.path.join(W, "elf")])
-        if os.path.isdir(os.path.join(src, "data")): shutil.copytree(os.path.join(src, "data"), os.path.join(app0, "data"), symlinks=True, dirs_exist_ok=True)
+        # (2026-12-11) app0 may be a link to this very copy (set up by hand): copying its data onto itself would fail -- or, through
+        # a hard link, empty the player's own files -- so only a separate app0 gets the copy
+        same = os.path.lexists(app0) and os.path.realpath(app0) == os.path.realpath(src)
+        if os.path.isdir(os.path.join(src, "data")) and not same: shutil.copytree(os.path.join(src, "data"), os.path.join(app0, "data"), symlinks=True, dirs_exist_ok=True)
     # VERSIONS (packs/<title>/pack.toml): the builds the pack's hooks and addresses were made for -- another version or region
     # would mis-hook, so say so here rather than crash later; which one this is goes to $W/version, for the pack's per-version settings
     if g.VERSIONS:

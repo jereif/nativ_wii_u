@@ -13,6 +13,12 @@ status = "supported"
 # (wiiu-v2/README.md): 29-30 fps in normal play, 22-24 in heavy fights.
 [wiiu]
 APP = "gow"
+# its channel (tools/wup/make_title.py) and whether the converter offers it
+CHANNEL_ID = "000500001047474F"
+CHANNEL_NAME = "God of War II"
+CHANNEL_CODE = "GOW2"
+DATA_SKIP = "gow1.self exec/gow1_psp2_ exec/_movies/PSP2/gow1/"
+CONVERTER = "tested"
 VARIANT = "abi"                                # recomp_wiiu_abi
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
 BUILD_ENV = "NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 NATIV_HOT_O3=game_part5,game_part6,mod_libgxm_es4_part0,mod_libgxm_es4_part1"

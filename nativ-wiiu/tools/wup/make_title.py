@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Builds the title folder (code / content / meta) of Metal Gear Solid 3's Wii U installable title (2026-12-08: its code is over the 32 MiB an .rpx from the card may have), for pack_wup.py.
+"""Builds a game's Wii U installable title folder (code / content / meta) from its pack, for pack_wup.py (2026-12-11; it
+replaces the make_title_<game>.py scripts, one per game, that did the same with the names written in).
 
-  make_title_mgs3.py <rpx> <out title folder> --launch <wiiu_game.py launch's launch.txt>
+  make_title.py <title> <out title folder> [--rpx FILE] [--launch FILE]
 
-content/ holds what the game only READS: the recompiled images (recomp_wiiu/*.img), the game's data (app0, 7.8 GB, hard links: no
-extra disk) and launch.txt. What it WRITES -- saves, the log, the shader cache -- stays on the SD card (/vol/content is read-only).
-The XML field lists and bootMovie.h264 come from shinyquagsire23's homebrew titles (woominstaller, LGPL-2.1), through template/."""
+The pack's [wiiu] table names the channel: CHANNEL_ID, CHANNEL_NAME, CHANNEL_CODE (packconf.py). content/ holds what the
+game only READS: the recompiled images (recomp_wiiu/*.img), the game's data (app0, hard links: no extra disk) and launch.txt;
+what it WRITES -- saves, the log, the shader cache -- stays on the SD card (/vol/content is read-only). A collection's game
+takes its data from another work folder (DATA_FROM) and leaves the other game's out (DATA_SKIP): a channel can neither
+switch to another program nor read another channel's files (tools/wup/relaunch_test). The XML field lists and
+bootMovie.h264 come from shinyquagsire23's homebrew titles (woominstaller, LGPL-2.1), through template/."""
 import argparse
 import os
 import re
@@ -16,13 +20,26 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))   # nativ-wiiu/
-SERIAL, NAME, PRODUCT, PUBLISHER = 'PCSE00020', 'Metal Gear Solid 3', 'WUP-N-MGS3', 'Nativ'
-TITLE_ID, GROUP_ID, OS_VERSION = '0005000010474D33', '00004D33', '000500101000400A'   # 10 = normal app; 474F = "GO"
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import wiiu_game  # noqa: E402
+
+KEY = sys.argv.pop(1)   # the work folder's name (its recomp_wiiu_<variant>, and launch.txt's paths)
+C = wiiu_game.settings(KEY)
+SERIAL = KEY
+NAME = C['WIIU_CHANNEL_NAME'] or C.get('NAME', KEY)
+if not C['WIIU_CHANNEL_ID'] or not C['WIIU_CHANNEL_CODE']: sys.exit(f'make_title: {KEY}: its pack has no CHANNEL_ID / CHANNEL_CODE in [wiiu]')
+TITLE_ID, PRODUCT, PUBLISHER, OS_VERSION = C['WIIU_CHANNEL_ID'].upper(), 'WUP-N-' + C['WIIU_CHANNEL_CODE'], 'Nativ', '000500101000400A'   # 10 = normal app
+GROUP_ID = '0000' + TITLE_ID[-4:]
+APP = C['_APP'] + '.rpx'
 
 ap = argparse.ArgumentParser()
-ap.add_argument('rpx'); ap.add_argument('title')
-ap.add_argument('--game', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'nativ', 'dump', 'decrypted', SERIAL))
-ap.add_argument('--launch', default=os.path.join(ROOT, 'build', 'cemu', 'portable', 'sdcard', 'nativ', 'launch.txt'), help='the launch.txt the SD layout uses: its paths are rewritten')
+ap.add_argument('title')
+ap.add_argument('--rpx', default=os.path.join(wiiu_game.NWU, 'build', APP))
+DUMP = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'nativ', 'dump', 'decrypted')
+ap.add_argument('--game', default=os.path.join(DUMP, SERIAL))
+ap.add_argument('--data', default=os.path.join(DUMP, C['WIIU_DATA_FROM'] or SERIAL, 'app0'), help="the game's app0")
+ap.add_argument('--launch', default=os.path.join(wiiu_game.NWU, 'build', KEY, 'launch.txt'), help="wiiu_game.py launch's launch.txt: its paths are rewritten")
 a = ap.parse_args()
 title = os.path.abspath(a.title)
 for d in ('code', 'content', 'meta'):
@@ -42,10 +59,14 @@ def link(src, dst):
 for n in ('app.xml', 'cos.xml'):
     with open(os.path.join(HERE, 'template', 'code', n), encoding='utf8') as f:
         s = f.read()
-    s = s.replace('0005000010334455', TITLE_ID).replace('00003344', GROUP_ID).replace('bench.rpx', 'mgs3.rpx').replace('>0A000000<', '>0E000000<')
+    s = s.replace('0005000010334455', TITLE_ID).replace('00003344', GROUP_ID).replace('bench.rpx', APP).replace('>0A000000<', '>0E000000<')
     with open(os.path.join(title, 'code', n), 'w', encoding='utf8', newline='\n') as f:
         f.write(s)
-shutil.copyfile(a.rpx, os.path.join(title, 'code', 'mgs3.rpx'))
+shutil.copyfile(a.rpx, os.path.join(title, 'code', APP))
+if 'NATIV_SHADER_RPL=1' in C['WIIU_BUILD_ENV'].split():   # (its shader compilers in a library: build.sh leaves it beside the rpx)
+    rpl = os.path.join(os.path.dirname(os.path.abspath(a.rpx)), 'nativ_shaders.rpl')
+    if not os.path.isfile(rpl): sys.exit(f'make_title: {KEY} builds with NATIV_SHADER_RPL=1 but there is no {rpl}')
+    shutil.copyfile(rpl, os.path.join(title, 'code', 'nativ_shaders.rpl'))
 
 # ---- meta: the menu's text and pictures (the game's own icon and background)
 def tga(path, img, bpp):
@@ -63,7 +84,7 @@ def tga(path, img, bpp):
         f.write(data)
 
 
-sce = os.path.join(a.game, 'app0', 'sce_sys')
+sce = os.path.join(a.data, 'sce_sys')
 icon = Image.open(os.path.join(sce, 'icon0.png')).convert('RGBA')
 pic = os.path.join(sce, 'pic0.png')
 back = Image.open(pic).convert('RGB') if os.path.exists(pic) else Image.new('RGB', (960, 544), (16, 16, 24))
@@ -86,15 +107,31 @@ shutil.copyfile(os.path.join(HERE, 'template', 'meta', 'bootMovie.h264'), os.pat
 
 # ---- content: the images, the game's data, launch.txt
 content = os.path.join(title, 'content', SERIAL)
-for n in sorted(os.listdir(os.path.join(a.game, 'recomp_wiiu_abi'))):
+for n in sorted(os.listdir(C['_OUT'])):
     if n.endswith('.img'):
-        link(os.path.join(a.game, 'recomp_wiiu_abi', n), os.path.join(content, 'recomp_wiiu', n))
-count = 0
-for root, _, files in os.walk(os.path.join(a.game, 'app0')):
+        link(os.path.join(C['_OUT'], n), os.path.join(content, 'recomp_wiiu', n))
+count = skipped = 0
+other = tuple(o.lower() for o in C['WIIU_DATA_SKIP'].split())   # (a collection's other game's files)
+over_dir, over_at = {}, ''   # DATA_OVERLAY "<work subfolder>=<app0 folder>": files made for the Wii U in place of the originals
+if C['WIIU_DATA_OVERLAY']:
+    sub, _, over_at = C['WIIU_DATA_OVERLAY'].partition('=')
+    od = os.path.join(a.game, sub); over_at = over_at.strip('/').lower() + '/'
+    if not os.path.isdir(od): sys.exit(f'make_title: {KEY}: no {od} (DATA_OVERLAY: its DATA_PREPARE makes it)')
+    over_dir = {n.lower(): os.path.join(od, n) for n in os.listdir(od) if not n.endswith('.part')}
+replaced = 0
+for root, _, files in os.walk(a.data):
     for n in files:
         src = os.path.join(root, n)
-        link(src, os.path.join(content, 'app0', os.path.relpath(src, os.path.join(a.game, 'app0'))))
+        rel = os.path.relpath(src, a.data).replace(os.sep, '/')
+        if other and rel.lower().startswith(other):
+            skipped += os.path.getsize(src); continue
+        low = rel.lower()
+        if over_dir and low.startswith(over_at) and low[len(over_at):] in over_dir:
+            src = over_dir[low[len(over_at):]]; replaced += 1
+        link(src, os.path.join(content, 'app0', rel))
         count += 1
+if skipped: print(f'left out {skipped / 2**30:.2f} GB (DATA_SKIP)')
+if over_dir: print(f'{replaced} files from {C["WIIU_DATA_OVERLAY"]} (DATA_OVERLAY)')
 SD = 'fs:/vol/external01/nativ/' + SERIAL + '/recomp_wiiu/'
 CT = 'fs:/vol/content/' + SERIAL + '/recomp_wiiu/'
 with open(a.launch, encoding='utf8') as f:

@@ -34,8 +34,9 @@ if [ -n "${NATIV_HOT_O3:-}" ]; then OBJN=${OBJN}_hoto3; fi
 OBJ="$RECOMP/$OBJN"; mkdir -p "$OBJ/rt" "$OBJ/game" "$OBJ/zlib"
 ARCH="-mcpu=750 -meabi -mhard-float"
 if [ "${NATIV_WIIU_PS:-0}" = 1 ]; then ARCH="$ARCH -Wa,-mgekko"; fi
-# (2026-12-04) the Espresso's stwcx. erratum: espresso_as.py puts a dcbst before every stwcx. the compiler emits (NATIV_ESPRESSO_FIX=0: not)
-if [ "${NATIV_ESPRESSO_FIX:-1}" = 1 ]; then ARCH="$ARCH -wrapper python,$(cygpath -m "$RT/platform/wiiu/espresso_as.py" 2>/dev/null || echo "$RT/platform/wiiu/espresso_as.py")"; fi
+# (2026-12-04) the Espresso's stwcx. erratum: espresso_as.py puts a dcbst before every stwcx. the compiler emits (NATIV_ESPRESSO_FIX=0: not).
+# NATIV_PYTHON (convert.py sets it): the Python that runs it -- MSYS2's own python reads D:/ paths as relative ones
+if [ "${NATIV_ESPRESSO_FIX:-1}" = 1 ]; then ARCH="$ARCH -wrapper ${NATIV_PYTHON:-python},$(cygpath -m "$RT/platform/wiiu/espresso_as.py" 2>/dev/null || echo "$RT/platform/wiiu/espresso_as.py")"; fi
 BOUNDSF=""; if [ "${NATIV_BOUNDS:-0}" = 1 ]; then BOUNDSF="-DRECOMP_WIIU_BOUNDS"; fi
 COMMON="$ARCH -O2 -ffp-contract=off -fno-strict-aliasing -ffunction-sections -fdata-sections -D__WIIU__ -D__WUT__ $BOUNDSF $NOFZF $FASTFZF $PSF $FPROFF -I$DKP_POSIX/wut/include"   # (-DRECOMP_FPROF: the game-code profiler, rt.h ENTER: on for a profile, off for play)
 INC=""; for d in core gfx audio media input net ui platform debug; do INC="$INC -I$RT/$d"; done
@@ -47,6 +48,15 @@ JOBS=${NATIV_WIIU_JOBS:-8}
 # folder (one per generated-code folder: one game), platform_wiiu.o rebuilt when it changes
 TITLEH="$OBJ/rt/wiiu_title.h"; TITLEW="#define NATIV_WIIU_TITLE \"${NATIV_WIIU_TITLE:-}\""
 if [ -z "${NATIV_WIIU_TITLE:-}" ]; then TITLEW="/* no title: the card's nativ/launch.txt */"; fi
+# NATIV_CONSOLE_LOCK=<64 hex digits> (2026-12-11, convert.py sets it): the player's otp.bin fingerprint -- the game starts only on
+# that console (console_lock_wiiu.c, through Aroma's Mocha: libmocha in nativ-wiiu/third_party). Unset: no lock (every other build)
+if [ -n "${NATIV_CONSOLE_LOCK:-}" ]; then
+	case "$NATIV_CONSOLE_LOCK" in *[!0-9a-f]*) echo "NATIV_CONSOLE_LOCK: 64 lowercase hex digits"; exit 1 ;; esac
+	[ ${#NATIV_CONSOLE_LOCK} = 64 ] || { echo "NATIV_CONSOLE_LOCK: 64 lowercase hex digits"; exit 1; }
+	TITLEW="$TITLEW
+#define NATIV_CONSOLE_LOCK \"$NATIV_CONSOLE_LOCK\""
+fi
+MOCHA="$NWU/third_party/libmocha"
 if [ ! -f "$TITLEH" ] || [ "$(cat "$TITLEH")" != "$TITLEW" ]; then printf '%s\n' "$TITLEW" > "$TITLEH"; rm -f "$OBJ/rt/platform_wiiu.o"; fi
 RTFLAGS="$RTFLAGS -I$OBJ/rt"
 # the sound (NGS mixer, ATRAC9 decoder): -O3 and fused multiply-adds (fmadd) -- its float math needn't match the Vita bit for bit
@@ -62,6 +72,8 @@ compile() {   # flags src obj
 	compile "$RTFLAGS" "$RT/platform/wiiu/sync_wiiu.c" "$OBJ/rt/sync_wiiu.o"
 	compile "$RTFLAGS" "$RT/platform/wiiu/udplog_wiiu.c" "$OBJ/rt/udplog_wiiu.o"
 	compile "$RTFLAGS" "$RT/platform/wiiu/fsio_wiiu.c" "$OBJ/rt/fsio_wiiu.o"
+	compile "$RTFLAGS -I$MOCHA/include" "$RT/platform/wiiu/console_lock_wiiu.c" "$OBJ/rt/console_lock_wiiu.o"
+	if [ ! -f "$OBJ/rt/mocha_utils.o" ] || [ "$MOCHA/source/utils.cpp" -nt "$OBJ/rt/mocha_utils.o" ]; then echo "$CXX $COMMON -w -I$MOCHA/include -c $MOCHA/source/utils.cpp -o $OBJ/rt/mocha_utils.o"; fi   # (libmocha's OTP read: only linked in when the lock calls it)
 	compile "$RTFLAGS" "$RT/platform/wiiu/fsa_direct_wiiu.c" "$OBJ/rt/fsa_direct_wiiu.o"
 	compile "$RTFLAGS" "$RT/platform/wiiu/audio_wiiu.c" "$OBJ/rt/audio_wiiu.o"
 	compile "$RTFLAGS" "$RT/platform/wiiu/input_wiiu.c" "$OBJ/rt/input_wiiu.o"

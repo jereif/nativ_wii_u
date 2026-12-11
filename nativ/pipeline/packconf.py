@@ -10,6 +10,13 @@ DEFAULTS below. Then:
                            code's folder, recomp_wiiu_<VARIANT>), RECOMP_FLAGS (recomp.py's options), BUILD_ENV (build.sh's
                            NAME=value words), RUN_ENV (the runtime's, written into the game's own launch.txt), APP (the
                            RPX's name). One game's Wii U switches never reach another's (nativ-wiiu/tools/wiiu_game.py).
+                           Its installable title (2026-12-11, nativ-wiiu/tools/wup/make_title.py): CHANNEL_ID (the 16-digit
+                           title id), CHANNEL_NAME (the menu's), CHANNEL_CODE (4 letters: product WUP-N-<CODE>), DATA_FROM
+                           (the work folder whose app0 it carries, when another's: a collection's second game), DATA_SKIP
+                           (app0 paths left out, words: the other game's of a collection), CONVERTER ("tested": the
+                           converter offers it; "tested: <note> | <note in English>": with that note shown), DATA_PREPARE (a script in
+                           nativ-wiiu/tools the converter runs first, e.g. re-encoding the videos), DATA_OVERLAY
+                           ("<work subfolder>=<app0 folder>": its files take the place of the same-named ones there).
   [when.<NAME>]            settings for when the environment has NAME set (not empty), after the version's:
                            KEY = "..." replaces, append.KEY = "..." adds words to it.
 VERSIONS, the "<version>=<sha256>:<status> ..." list the rest of the pipeline reads, is made from the version tables.
@@ -32,8 +39,9 @@ DEFAULTS = {
     "GAME_ADDRS": "", "TITLE_ID": "", "VERSIONS": "", "UPDATE_NOTE": "", "FUNCTION_SEEDS": "", "ONLINE_VERSIONS": "",
     "TIER": "", "GENERATED": "", "FEATURES": "", "LANGUAGES": "", "RECOMP_FLAGS": "",
     "WIIU_VARIANT": "", "WIIU_RECOMP_FLAGS": "", "WIIU_BUILD_ENV": "", "WIIU_RUN_ENV": "", "WIIU_APP": "",
+    "WIIU_CHANNEL_ID": "", "WIIU_CHANNEL_NAME": "", "WIIU_CHANNEL_CODE": "", "WIIU_DATA_FROM": "", "WIIU_DATA_SKIP": "", "WIIU_CONVERTER": "", "WIIU_DATA_PREPARE": "", "WIIU_DATA_OVERLAY": "",
 }
-WIIU_KEYS = ("VARIANT", "RECOMP_FLAGS", "BUILD_ENV", "RUN_ENV", "APP")   # [wiiu]'s settings
+WIIU_KEYS = ("VARIANT", "RECOMP_FLAGS", "BUILD_ENV", "RUN_ENV", "APP", "CHANNEL_ID", "CHANNEL_NAME", "CHANNEL_CODE", "DATA_FROM", "DATA_SKIP", "CONVERTER", "DATA_PREPARE", "DATA_OVERLAY")   # [wiiu]'s settings
 # FEATURES: the names a pack may list, the README table's column for each, and what in the pack's settings makes the
 # feature (None: nothing to check it against)
 FEATURE_NAMES = {

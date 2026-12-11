@@ -14,20 +14,24 @@ Todas las optimizaciones fueron medidas y verificadas en consola real usando **G
 
 ---
 
-## Estado por juego (consola real, 08/12/2026)
+## Estado por juego (consola real, 11/12/2026)
+
+Todos los juegos se instalan como **canal de Wii U** (WUP) desde el menú de la consola.
 
 | Juego | Estado | Fps |
 |---|---|---|
-| **God of War II** (`PCSF00438`) | Jugable | 24–30 fps normal, 16–22 en combates pesados |
-| **God of War** (`PCSF00438-gow1`) | Jugable | 17–30 fps |
+| **God of War II** (`PCSF00438`) | Jugable (un canal propio, con solo sus datos) | 24–30 fps normal, 16–22 en combates pesados |
+| **God of War** (`PCSF00438-gow1`) | Jugable (un canal propio: la colección se divide en dos) | 17–30 fps |
 | **Persona 4 Golden** (`PCSE00120`) | Jugable, lento en 3D | 30 fps en menús, 11–26 fps en 3D |
 | **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Llega al juego, **no es cómodo de jugar** | ~12 fps en la selva |
-| **Hotline Miami** (`PCSE00249`) | Jugable (se instala como canal: su código es demasiado grande para un `.rpx` suelto) | 30 fps |
-| **Angry Birds Trilogy** (`PCSE00322`) | Jugable en parte (se instala como canal; menús, táctil y niveles andan, faltan algunos pájaros en las jaulas — un error del recompilador, también en PC) | 30 fps |
-| **The Walking Dead** (`PCSE00316`) | Jugable (se instala como canal; en las partes pesadas va en cámara lenta, así las decisiones conservan su tiempo) | 14-15 fps |
+| **Hotline Miami** (`PCSE00249`) | Jugable | 30 fps |
+| **Angry Birds Trilogy** (`PCSE00322`) | Jugable en parte (menús, táctil y niveles andan, faltan algunos pájaros en las jaulas — un error del recompilador, también en PC) | 30 fps |
+| **The Walking Dead** (`PCSE00316`) | Jugable (en las partes pesadas va en cámara lenta, así las decisiones conservan su tiempo) | 14-15 fps |
 | **Mortal Kombat** (`PCSE00023`) | **Inestable**, pendiente de arreglar: los personajes desaparecen al atacar, faltan o se ven negras partes del escenario y los efectos de sonido suenan muy agudos | 35–49 fps en las peleas |
 
 De cada juego se probaron solo algunas partes; ninguno se probó de principio a fin.
+
+**Para convertir tu copia de uno de estos juegos** (salvo Mortal Kombat) en un canal de Wii U, usá el [conversor con ventana](#convertir-tus-juegos-conversor-con-ventana).
 
 **Es muy probable que los juegos 3D pesados y los ports no oficiales no lleguen a funcionar en la Wii U.** Metal Gear Solid 3 ya se queda cerca de 12 fps en la selva, así que no se espera que juegos 3D más grandes, como Uncharted, sean jugables. Los ports no oficiales y de fans (por ejemplo el cargador de Android de GTA San Andreas o el port de Unity de Hollow Knight, cuyo código es demasiado grande) no encajan con este recompilador ni con la memoria de la consola. Los mejores candidatos son juegos más livianos, sobre todo 2D o 3D simple.
 
@@ -83,6 +87,10 @@ En CafeOS un número menor indica mayor prioridad y `NATIV_QUANTUM=0` evita cuel
 - **Programas secundarios preparados una sola vez (`usse.c`):** los programitas de preparación que corren en cada dibujo se convierten en una lista de copias en vez de interpretarse cada vez, y se comparan con el intérprete mientras corre. En la vista pesada de MGS3 su costo bajó de 15,2 a 7,8 ms por frame; los fps ahí no cambiaron (pasó a frenar el hilo de render del propio juego). En Persona 4 la mejora es chica. `RECOMP_USSE_PLAN=0` lo apaga.
 - **Cachés de vértices e índices:** se descartan las entradas viejas cuando quedan pocos lugares (antes podían trabarse y reempaquetar en cada frame).
 - **Callbacks y operaciones atómicas de 64 bits más baratas** (`kernel.c`, `stubs.c`).
+- **Caché de datos de archivo (`NATIV_IO_STAT_CACHE=1`, `io.c`):** guarda el tamaño y los datos de los archivos de solo lectura ya abiertos, así no se le pregunta al sistema en cada lectura. Lo usa *The Walking Dead*.
+- **Reloj fijo que cuenta desde el arranque (`RECOMP_CLOCK_IDLE=2`, `display.c`):** como `=1`, pero el tiempo de carga también cuenta; con `=1` *The Walking Dead* se quedaba en la pantalla de inicio.
+- **Trofeos sin ID de comunicación (`trophy.c`):** si el juego no lo pasa, se toma la única carpeta de `sce_sys/trophy` (*Zero Escape* fallaba con "error al instalar trofeos").
+- **Bloqueo por consola (`console_lock_wiiu.c`):** los canales del conversor arrancan solo en la consola de su `otp.bin` (ver [Convertir tus juegos](#convertir-tus-juegos-conversor-con-ventana)).
 
 ---
 
@@ -111,7 +119,7 @@ La Wii U cuenta con un **IBM PowerPC 750CL tri-core (Espresso) a 1.24 GHz**, arq
 ## Notas sobre *Metal Gear Solid 3* (`PCSE00020`)
 
 - **Tamaño del código:** unos 10 MB de código ARM, ~87 MB de `.text` ya traducido. Pasados los 32 MB el programa abortaba al arrancar por dónde ubicaba el enlazador un salto largo; `NATIV_BIG_TEXT=1` en `build.sh` corrige el orden.
-- **Solo como canal instalado:** con ese tamaño, un `.rpx` abierto desde la SD falla (error 160-2200), así que se empaqueta como título instalable con `nativ-wiiu/tools/wup/make_title_mgs3.py` y `pack_gow.py`. Hace falta el `otp.bin` de tu propia consola: **nunca lo compartas, lo subas ni lo agregues al repositorio**.
+- **Canal:** un canal admite mucho más que los 32 MB de código de un programa abierto desde la SD (ahí fallaba con el error 160-2200).
 - **La memoria** queda muy justa; el `RUN_ENV` del pack explica cada ajuste.
 - **Rendimiento:** en las vistas pesadas de la selva (~2.300 draws por frame) va a ~12 fps; el original apunta a unos 30 en Vita.
 - Una vez se colgó al cargar, antes del menú, y no volvió a pasar al abrirlo de nuevo; no se sabe la causa.
@@ -125,7 +133,7 @@ Probado en hardware real como segundo título (16,132 funciones, ~1.22M instrucc
 - **Rendimiento:** **30 fps** en menús y escenas livianas; en las zonas 3D, aproximadamente **11–26 fps** según la escena (frenan tanto la CPU como la GPU). Con menos fps los personajes además se mueven más lento. El pack dibuja la parte 3D a 512 píxeles de ancho (`NATIV_GX2_SCALE=840:512`).
 - **Límite de 32 MB en `.text` (`abort called` al arrancar):**
   - En C (`-O2`/`-Os` + LTO), el `.text` alcanzó **38.7 MB**, superando el límite de ~32 MB de PowerPC/CafeOS.
-  - Se resolvió usando `--ppc-asm` (bajando `.text` a **31.96 MB**, `23.57 MB` en RPX) y separando el compilador de shaders (`SPIRV-Cross` + `CafeGLSL`) a una librería dinámica aparte (**`nativ_shaders.rpl`**).
+  - Se resolvió usando `--ppc-asm` (bajando `.text` a **31.96 MB**) y separando el compilador de shaders (`SPIRV-Cross` + `CafeGLSL`) a una librería dinámica aparte (**`nativ_shaders.rpl`**, en `sd:/wiiu/libs/`). Como canal ese límite ya no existe, pero el pack conserva la forma en que se probó.
 - **Presión de RAM (MEM2):** P4G reserva **495 MiB** de *guest heap* + **40 MB** de arena GX2; el bloque contiguo libre cae a **4–8 MB**, por lo que `gfx_gx2.c` reduce automáticamente el presupuesto de cachés de vértices/índices de 24 MB a **5–6 MB**.
 - **Videos MP4 (`SceMp4`):** se reproducen con los videos convertidos por el script de más abajo.
 - **Texto dinámico en menús (`P4`/`P8`/`U8`):** el muestreo parcial de texturas (`tex_sig`) no siempre detectaba glifos nuevos escritos en el atlas de fuente; se agregó `NATIV_GX2_TEX_FULL_PAL=1` en `gfx_gx2.c` para hashear cada byte de texturas paletizadas/U8.
@@ -135,7 +143,7 @@ Probado en hardware real como segundo título (16,132 funciones, ~1.22M instrucc
 
 ### Videos de *Persona 4 Golden*
 
-Los `.mp4` originales son demasiado pesados para la consola. Este script los convierte a 640x368 sin tocar los originales (necesita `ffmpeg`, o `pip install imageio-ffmpeg`); después copiá los nuevos sobre `nativ/PCSE00120/app0/data/movie` en la SD:
+Los `.mp4` originales son demasiado pesados para la consola. Este script los convierte a 640x368 sin tocar los originales (necesita `ffmpeg`, o `pip install imageio-ffmpeg`) y los deja en `nativ/dump/decrypted/PCSE00120/movie_wiiu`:
 
 ```
 python nativ-wiiu/tools/p4g_videos.py
@@ -147,7 +155,12 @@ Cada juego guarda **sus** ajustes de Wii U en su pack (`nativ/packs/<título>/pa
 
 ```toml
 [wiiu]
-APP = "gow"                                   # nombre del .rpx (wiiu/apps/gow_nativ/gow.rpx)
+APP = "gow"                                   # nombre del programa dentro del canal
+CHANNEL_ID = "000500001047474F"               # ID del canal (título), nombre en el menú y código corto
+CHANNEL_NAME = "God of War II"
+CHANNEL_CODE = "GOW2"
+DATA_SKIP = "gow1.self exec/gow1_psp2_"       # (colecciones) datos de otro juego que no entran en este canal
+CONVERTER = "tested"                          # el conversor lo ofrece: probado en la consola ("tested: <aviso>")
 VARIANT = "abi"                               # carpeta del código generado: recomp_wiiu_abi
 RECOMP_FLAGS = "--abi-calls --abi-indirect"   # opciones del recompilador
 BUILD_ENV = "NATIV_LTO=1 NATIV_HOT_O3=game_part5,game_part6"   # opciones de build.sh (listas con comas)
@@ -157,14 +170,51 @@ RUN_ENV = "RECOMP_CLOCK=fixed"                # ajustes del runtime solo para es
 **Regla:** un arreglo que un juego nuevo necesite va detrás de un interruptor (apagado por defecto) y se enciende en el pack de *ese* juego. Así un juego que ya funciona conserva los ajustes con los que se probó.
 
 - `nativ-wiiu/wiiu_common.txt`: lo que llevan **todos** los juegos en la consola.
-- `nativ-wiiu/tools/wiiu_game.py <título> show | launch | build | push`: muestra los ajustes, genera el `launch.txt`, compila el `.rpx` y lo sube a la consola, todo desde el pack.
-- Cada `.rpx` sabe de qué juego es y lee `sd:/nativ/<título>/launch.txt` y `sd:/nativ/<título>/override.txt` (pruebas de ese juego). `sd:/nativ/override.txt` queda solo para lo de la consola (la IP del log).
+- `nativ-wiiu/tools/wiiu_game.py <título> show | launch | build`: muestra los ajustes, genera el `launch.txt` y compila el programa, todo desde el pack.
+- `DATA_FROM = "<carpeta>"`: un juego de una colección toma los datos de la carpeta de trabajo de la colección (*God of War*: `PCSF00438`).
+- Cada canal sabe de qué juego es. Lee su `launch.txt` de su propio contenido, y además `sd:/nativ/<título>/override.txt` (pruebas de ese juego). `sd:/nativ/override.txt` queda solo para lo de la consola (la IP del log). Las partidas guardadas, el log y la caché de shaders quedan en la SD.
 
 ```sh
 NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py recompile PCSF00438   # usa VARIANT y RECOMP_FLAGS del pack
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
-python nativ-wiiu/tools/wiiu_game.py PCSF00438 push
 ```
+
+## Convertir tus juegos (conversor con ventana)
+
+> [!CAUTION]
+> **Cada canal convertido es único para tu consola y no se puede compartir.** Queda atado al `otp.bin` con el que se hizo: en cualquier otra Wii U no arranca y muestra *"Este canal fue hecho para otra consola"*. Cada persona tiene que convertir su propia copia del juego con el `otp.bin` de su propia consola.
+
+Para jugar sin pasar por todos los pasos a mano: el conversor arma un **canal de Wii U** (WUP) desde **tu propia copia** de un juego de Vita. Solo deja convertir los juegos que ya se probaron en la consola, cada uno con los ajustes de su pack: con cualquier otro dice que todavía no se puede convertir.
+
+**Qué necesitás:**
+- Tu copia del juego: la carpeta `ux0:app/<TITLE_ID>` de tu Vita (con su licencia; si no la trae, el `work.bin` o `.rif` aparte).
+- El firmware de la Vita: el archivo de actualización de Sony, `PSVUPDAT.PUP` (o `PSP2UPDAT.PUP`; se usó el 3.74). Se descifra una sola vez.
+- El `otp.bin` de **tu** Wii U: sacalo con [Dumpling](https://github.com/emiyl/dumpling) ("Dump files to use Cemu online"; queda en `dumpling/Online Files/otp.bin`).
+- En la consola: **Aroma** (con su módulo Mocha, que viene de serie) y **WUP Installer**.
+- En la PC (Windows): solamente **devkitPro**, instalado con [su instalador oficial](https://devkitpro.org/wiki/Getting_Started) en `C:\devkitPro` con el paquete `wiiu-dev`. Lo demás viene dentro de la carpeta del programa, **`ProjectNativ-WiiU`** (Python con sus librerías y las herramientas de MSYS2 que usa la compilación). Ponela en una ruta **sin espacios** (por ejemplo `C:\ProjectNativ-WiiU`): la compilación no admite espacios. Hace falta bastante espacio libre: el juego descifrado, la compilación y el canal ocupan varias veces lo que el juego.
+- Desde el repositorio, sin esa carpeta: lo mismo que en [Requisitos Previos](#requisitos-previos), más `pip install -r nativ-wiiu/tools/convert_requirements.txt` en `nativ/.venv`. `python nativ-wiiu/tools/make_release.py` arma la carpeta del programa (en `nativ-wiiu/build/release/`).
+
+**Cómo se usa:** abrí `Project Nativ - Wii U.bat` (doble clic) en la carpeta del programa. Desde el repositorio: `nativ\.venv\Scripts\pythonw.exe nativ-wiiu\tools\convert_gui.py`. La primera vez aparece un aviso (los juegos son inestables y cada canal funciona solo en tu consola): con **Aceptar** se abre el conversor, con **Rechazar** se cierra. El botón de arriba cambia entre español e inglés.
+
+1. Elegí la carpeta del juego, el `otp.bin`, el firmware y dónde dejar el canal.
+2. La ventana muestra qué juego es y sus avisos. Una colección arma un canal por juego (*God of War Collection*: dos).
+3. **Convertir**: la barra muestra cada paso (descifrar, importar, analizar, recompilar, compilar para Wii U, armar y empaquetar el canal). La compilación puede tardar 30 minutos o más; lo ya hecho se guarda.
+4. Copiá la carpeta del canal a `sd:/install/` e instalala con WUP Installer.
+
+Sin ventana: `python nativ-wiiu/tools/convert.py --list` muestra los juegos convertibles, y `convert.py --game <carpeta> --otp <otp.bin> [--firmware <PUP>] [--lang es|en]` hace lo mismo. Su registro queda en `<salida>/convert.log`.
+
+**Cambiar el idioma del juego:** el juego le pregunta a la "consola" en qué idioma está, y Nativ responde inglés. Para otro idioma, creá en la SD el archivo `sd:/nativ/<TITLE_ID>/override.txt` (por ejemplo `sd:/nativ/PCSF00438/override.txt` para *God of War II*; *God of War* usa `sd:/nativ/PCSF00438-gow1/override.txt`) con esta línea:
+```text
+RECOMP_GAME_LANGUAGE=spanish
+```
+Valores: `spanish`, `english_us`, `english_gb`, `french`, `german`, `italian`, `portuguese_br`, `portuguese_pt`, `japanese`, `dutch`, `russian`, `korean`, `chinese_t`, `chinese_s`, `polish`, `turkish`, `finnish`, `swedish`, `danish`, `norwegian`. No hace falta convertir de nuevo: se aplica la próxima vez que abrís el juego. Para volver a inglés, borrá la línea. **El juego tiene que traer ese idioma**: depende de la región de tu copia (por ejemplo, *Persona 4 Golden* de EE. UU., `PCSE00120`, viene solo en inglés); si no lo trae, queda en inglés o en su idioma por defecto.
+
+**Tus archivos se quedan con vos:**
+- El repositorio no incluye juegos, firmware ni canales armados, y el `.gitignore` bloquea `otp.bin`, licencias y archivos de canal.
+- El `otp.bin` se usa solo en tu PC: firma el canal y no se copia dentro de él.
+- **El canal queda atado a tu consola.** El conversor guarda en el programa una huella del `otp.bin` (SHA-256; no se puede volver al archivo). Al abrir, el juego lee el OTP de la consola mediante Mocha y compara: en otra consola muestra *"Este canal fue hecho para otra consola"* y vuelve al menú. Si cambiás de consola, convertí de nuevo con su `otp.bin` (solo se rearma el programa). Las compilaciones a mano (`wiiu_game.py`) no llevan este bloqueo.
+
+---
 
 ## Cómo Usar este Repositorio
 
@@ -191,38 +241,22 @@ NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py recompile <TITLE_ID>
 ```
 *(Los ajustes de cada juego están en la sección `[wiiu]` de `nativ/packs/<TITLE_ID>/pack.toml`.)*
 
-### Paso 2: Compilar el `.rpx` de Wii U (y `nativ_shaders.rpl`)
-Usando la herramienta Python basada en packs (`wiiu_game.py`):
+### Paso 2: Compilar el programa para Wii U
+Con la herramienta basada en packs (`wiiu_game.py`):
 ```sh
 export DEVKITPRO=/c/devkitPro/opt/devkitpro
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 show
 python nativ-wiiu/tools/wiiu_game.py PCSF00438 build
+python nativ-wiiu/tools/wiiu_game.py PCSF00438 launch
 ```
-O llamando a `build.sh` directamente:
+
+### Paso 3: Armar e instalar el canal
+`make_title.py` arma la carpeta del canal desde el pack (programa, imágenes `.img`, datos del juego y `launch.txt`), y `pack_gow.py` la empaqueta como WUP con el `otp.bin` de tu consola:
 ```sh
-export DEVKITPRO=/c/devkitPro/opt/devkitpro
-export NATIV_HOT_O3="game_part5 game_part6 mod_libgxm_es4_part0 mod_libgxm_es4_part1"
-NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 \
-  nativ/runtime/platform/wiiu/build.sh nativ/dump/decrypted/<TITLE_ID>/recomp_wiiu_abi nativ-wiiu/build/out.rpx
+python nativ-wiiu/tools/wup/make_title.py PCSF00438 nativ-wiiu/build/wup/PCSF00438_title
+python nativ-wiiu/tools/wup/pack_gow.py <otp.bin> nativ-wiiu/build/wup/PCSF00438_title nativ-wiiu/build/wup/GOW2
 ```
-
-### Paso 3: Estructura en la SD y Subida a la Wii U
-Copiá los datos del juego y las imágenes `.img` a la tarjeta SD de la Wii U (`make_sd.ps1` automatiza la copia inicial para `PCSF00438`):
-```text
-sd:/wiiu/apps/<app>_nativ/<app>.rpx          # ej. gow_nativ/gow.rpx o p4g_nativ/p4g.rpx
-sd:/wiiu/libs/nativ_shaders.rpl              # necesario si se compila con shader RPL separado
-sd:/nativ/override.txt                       # ajustes globales de consola (IP de log UDP, etc.)
-sd:/nativ/<TITLE_ID>/launch.txt              # punto de entrada, módulos .img, RECOMP_FS/APP0
-sd:/nativ/<TITLE_ID>/recomp_wiiu/*.img       # game.img, libc.img, libgxm_es4.img, etc.
-sd:/nativ/<TITLE_ID>/app0/                   # datos desencriptados del juego
-```
-
-Después de la copia inicial a la SD, podés subir los `.rpx` actualizados por Wi-Fi/red vía FTP (Aroma FTPiiU):
-```powershell
-python nativ-wiiu/tools/wiiu_game.py PCSF00438 push --host 192.168.100.10
-# O directamente con wiiu_ftp.ps1:
-powershell -ExecutionPolicy Bypass -File nativ-wiiu\tools\wiiu_ftp.ps1 -Push -Rpx nativ-wiiu\build\gow_lto.rpx -Host_ 192.168.100.10
-```
+Copiá la carpeta `GOW2` a `sd:/install/` (o subila por FTP con Aroma FTPiiU) e instalala con **WUP Installer**. El conversor hace estos mismos pasos solo. Estas compilaciones a mano no llevan el bloqueo por consola. **Nunca compartas, subas ni agregues al repositorio el `otp.bin`.**
 
 > **Botón HOME:** en las pruebas con God of War II, la consola solía colgarse al apretar HOME con el plugin **FTPiiU** activo, y dejó de hacerlo al desactivarlo (probado en una sola sesión; la causa todavía no se conoce). Desactivalo desde el menú de plugins (**L + cruceta abajo + −**) para jugar, y volvé a activarlo cuando quieras subir archivos.
 
@@ -241,8 +275,9 @@ Los logs se guardan automáticamente en `nativ-wiiu/build/log_udp_<MMDD_HHMMSS>.
 - **[utsnik / mario-wiiu-ports](https://github.com/utsnik/mario-wiiu-ports):** shaders Latte ensamblados y registros GX2 usados en `present_shader.h` (`gx2_shader_pack.h`), además de la referencia de slots de pixel shader en `present_wiiu.c`.
 - **[Exzap / CafeGLSL](https://github.com/Exzap/CafeGLSL):** compilador de shaders GLSL → GX2/Latte en consola (`libcafeglsl.a`) usado para compilar en tiempo de ejecución los shaders traducidos.
 - **[J-Glitch2502 / 3dii-u](https://github.com/J-Glitch2502/3dii-u):** referencia para alimentar las voces AX (`sndcore2`) mediante ring buffers (`audio_wiiu.c`), patrones de sincronización en WUT (`sync_wiiu.c`) y logging por red.
+- **[wiiu-env / libmocha](https://github.com/wiiu-env/libmocha):** lectura del OTP de la consola mediante Mocha de Aroma, para el bloqueo por consola de los canales convertidos (LGPL-3.0).
 - **Antigravity (Google DeepMind AI):** asistencia técnica en optimización de Core 0/1/2, GX2, audio AX, backend PowerPC ASM, perfilado en hardware real, soporte inicial y documentación.
-- **Claude (Anthropic, mediante Claude Code):** asistencia en nuevas optimizaciones para Wii U, puesta en marcha de God of War 1 y Metal Gear Solid 3, empaquetado y documentación.
+- **Claude (Anthropic, mediante Claude Code):** asistencia en nuevas optimizaciones para Wii U, puesta en marcha de God of War 1, Metal Gear Solid 3, Hotline Miami, Angry Birds Trilogy y The Walking Dead, canales (WUP), el conversor con ventana, el bloqueo por consola y documentación.
 
 ---
 

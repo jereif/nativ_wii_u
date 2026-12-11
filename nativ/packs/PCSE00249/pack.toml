@@ -11,6 +11,11 @@ status = "supported"
 # The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSE00249 show|launch|build|push
 [wiiu]
 APP = "hotline"
+# its channel (tools/wup/make_title.py) and whether the converter offers it
+CHANNEL_ID = "0005000010484D31"
+CHANNEL_NAME = "Hotline Miami"
+CHANNEL_CODE = "HM01"
+CONVERTER = "tested"
 VARIANT = "abi"
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
 BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"

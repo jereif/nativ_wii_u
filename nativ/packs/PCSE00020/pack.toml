@@ -13,6 +13,11 @@ status = "supported"
 # The settings start from God of War 1's. NATIV_GX2_FETCH_SYNC=1: framebuffer reads flushed from the colour cache (P4G's text)
 [wiiu]
 APP = "mgs3"
+# its channel (tools/wup/make_title.py) and whether the converter offers it
+CHANNEL_ID = "0005000010474D33"
+CHANNEL_NAME = "Metal Gear Solid 3"
+CHANNEL_CODE = "MGS3"
+CONVERTER = "tested: llega al juego pero no es cómodo de jugar | reaches gameplay but is not comfortable to play"
 VARIANT = "abi"
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
 BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"

@@ -11,6 +11,11 @@ status = "supported"
 # The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSE00316 show|launch|build|push
 [wiiu]
 APP = "walkingdead"
+# its channel (tools/wup/make_title.py) and whether the converter offers it
+CHANNEL_ID = "0005000010545744"
+CHANNEL_NAME = "The Walking Dead"
+CHANNEL_CODE = "TWD1"
+CONVERTER = "tested: 14-15 fps, cámara lenta en partes pesadas | 14-15 fps, slow motion in heavy parts"
 VARIANT = "abi"
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
 BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"

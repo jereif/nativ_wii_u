@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Packs the title folder make_title_gow.py made into the WUP folder WUP Installer GX2 installs: pack_gow.py <your otp.bin> [title folder] [out folder].
+"""Packs the title folder make_title.py made into the WUP folder WUP Installer GX2 installs: pack_gow.py <your otp.bin> [title folder] [out folder].
 
 Needs YOUR console's otp.bin (1024 bytes, dumped from your own Wii U): the Wii U common key is read from it, only to encrypt the title key
 in the ticket. The key goes to pack_wup.py over stdin: it is never in a file, an argument or the output. NEVER share, commit or upload otp.bin

@@ -38,3 +38,14 @@ toolchain/
 # Sistema / IDE
 .DS_Store
 Thumbs.db
+
+# Claves y licencias del jugador, y canales armados (NUNCA subir)
+otp.bin
+*otp*.bin
+*.rif
+work.bin
+*.tik
+*.tmd
+*.cert
+*.h3
+*.wup

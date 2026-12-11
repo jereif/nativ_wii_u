@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Builds the title folder (code / content / meta) of Hotline Miami's Wii U installable title, for pack_wup.py: as
-make_title_mgs3.py (its notes apply), with this game's names.
+"""Builds the title folder (code / content / meta) of the relaunch test's Wii U installable title, for pack_wup.py: as
+make_title.py (its notes apply), with this game's names.
 
-  make_title_walkingdead.py <rpx> <out title folder> --launch <wiiu_game.py launch's launch.txt>"""
+  make_title_relaunch.py <rpx> <out title folder> --launch <wiiu_game.py launch's launch.txt>"""
 import argparse
 import os
 import re
@@ -11,15 +11,15 @@ import struct
 
 from PIL import Image
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 ROOT = os.path.dirname(os.path.dirname(HERE))   # nativ-wiiu/
-SERIAL, NAME, PRODUCT, PUBLISHER = 'PCSE00316', 'The Walking Dead', 'WUP-N-TWD1', 'Nativ'
-TITLE_ID, GROUP_ID, OS_VERSION = '0005000010545744', '00005744', '000500101000400A'   # 10 = normal app; 545744 = "TWD"
+SERIAL, NAME, PRODUCT, PUBLISHER = 'PCSE00085', 'Relaunch test', 'WUP-N-RLT1', 'Nativ'
+TITLE_ID, GROUP_ID, OS_VERSION = '0005000010524C54', '00004C54', '000500101000400A'   # 10 = normal app; 524C54 = "RLT"
 
 ap = argparse.ArgumentParser()
 ap.add_argument('rpx'); ap.add_argument('title')
-ap.add_argument('--game', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'nativ', 'dump', 'decrypted', SERIAL))
-ap.add_argument('--launch', default=os.path.join(ROOT, 'build', 'cemu', 'portable', 'sdcard', 'nativ', 'launch.txt'), help='the launch.txt the SD layout uses: its paths are rewritten')
+ap.add_argument('--game', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', '..', 'nativ', 'dump', 'decrypted', SERIAL))
+ap.add_argument('--unused', default=os.path.join(ROOT, 'build', 'cemu', 'portable', 'sdcard', 'nativ', 'launch.txt'), help='the launch.txt the SD layout uses: its paths are rewritten')
 a = ap.parse_args()
 title = os.path.abspath(a.title)
 for d in ('code', 'content', 'meta'):
@@ -39,10 +39,11 @@ def link(src, dst):
 for n in ('app.xml', 'cos.xml'):
     with open(os.path.join(HERE, 'template', 'code', n), encoding='utf8') as f:
         s = f.read()
-    s = s.replace('0005000010334455', TITLE_ID).replace('00003344', GROUP_ID).replace('bench.rpx', 'walkingdead.rpx').replace('>0A000000<', '>0E000000<')
+    s = s.replace('0005000010334455', TITLE_ID).replace('00003344', GROUP_ID).replace('bench.rpx', 'relaunch.rpx').replace('>0A000000<', '>0E000000<')
     with open(os.path.join(title, 'code', n), 'w', encoding='utf8', newline='\n') as f:
         f.write(s)
-shutil.copyfile(a.rpx, os.path.join(title, 'code', 'walkingdead.rpx'))
+shutil.copyfile(a.rpx, os.path.join(title, 'code', 'relaunch.rpx'))
+shutil.copyfile(os.path.join(os.path.dirname(a.rpx), 'b.rpx'), os.path.join(title, 'code', 'b.rpx'))
 
 # ---- meta: the menu's text and pictures (the game's own icon and background)
 def tga(path, img, bpp):
@@ -81,34 +82,8 @@ with open(os.path.join(meta, 'meta.xml'), 'w', encoding='utf8', newline='\n') as
     f.write(m)
 shutil.copyfile(os.path.join(HERE, 'template', 'meta', 'bootMovie.h264'), os.path.join(meta, 'bootMovie.h264'))
 
-# ---- content: the images, the game's data, launch.txt
-content = os.path.join(title, 'content', SERIAL)
-for n in sorted(os.listdir(os.path.join(a.game, 'recomp_wiiu_abi'))):
-    if n.endswith('.img'):
-        link(os.path.join(a.game, 'recomp_wiiu_abi', n), os.path.join(content, 'recomp_wiiu', n))
-count = 0
-for root, _, files in os.walk(os.path.join(a.game, 'app0')):
-    for n in files:
-        src = os.path.join(root, n)
-        link(src, os.path.join(content, 'app0', os.path.relpath(src, os.path.join(a.game, 'app0'))))
-        count += 1
-SD = 'fs:/vol/external01/nativ/' + SERIAL + '/recomp_wiiu/'
-CT = 'fs:/vol/content/' + SERIAL + '/recomp_wiiu/'
-with open(a.launch, encoding='utf8') as f:
-    lines = f.read().splitlines()
-out = []
-for l in lines:
-    if l.startswith('RECOMP_FS='):
-        if not any(x.startswith('NATIV_GX2_VFETCH=') for x in lines): out.append('NATIV_GX2_VFETCH=0')   # (the GPU's vertex fetch hung the console)
-        out.append(l)   # (the SD's: the saves are written there)
-        out.append('RECOMP_APP0=fs:/vol/content/' + SERIAL + '/app0')
-    elif l.startswith('RECOMP_APP0='):
-        continue
-    elif l.startswith(('NATIV_IO_TRACE=', 'NATIV_GX2_FIRST=')):
-        continue
-    else:
-        out.append(l.replace(SD + 'libc.img', CT + 'libc.img').replace(SD, CT) if not l.startswith('RECOMP_FS=') else l)
-with open(os.path.join(title, 'content', 'launch.txt'), 'w', encoding='utf8', newline='\n') as f:
-    f.write('\n'.join(out) + '\n')
-tot = sum(os.path.getsize(os.path.join(r, n)) for r, _, fs in os.walk(title) for n in fs)
-print(f'title folder {title}: {count} game files, {tot / 2**30:.2f} GB')
+# ---- content: one small file (a title needs some content)
+os.makedirs(os.path.join(title, 'content'), exist_ok=True)
+with open(os.path.join(title, 'content', 'readme.txt'), 'w') as f:
+    f.write('relaunch test\n')
+print('title folder', title)

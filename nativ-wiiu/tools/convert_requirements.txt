@@ -1,0 +1,5 @@
+# convert.py needs these in nativ/.venv beside the pipeline's own: Pillow (the channel's pictures), cryptography (the WUP)
+Pillow
+cryptography
+# Persona 4 Golden's videos (p4g_videos.py, its pack's DATA_PREPARE): ffmpeg
+imageio-ffmpeg

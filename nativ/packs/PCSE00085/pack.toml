@@ -1,0 +1,22 @@
+# Zero Escape: Virtue's Last Reward (PCSE00085): started from the pack packs.py generate made. Experimental: no hooks.
+# Built for the Wii U as an installable title (channel ZE3), like The Walking Dead (2026-12-10).
+NAME = "Zero Escape: Virtue's Last Reward"
+TIER = "experimental"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libscemp4"
+
+[versions."1.00"]
+sha256 = "c8dbbca29eb02ace800c80f613875c0caf2ae58467544b637befbc382fc7fb18"
+status = "supported"
+
+# The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSE00085 show|launch|build|push
+[wiiu]
+APP = "zeroescape"
+# its channel (tools/wup/make_title.py) and whether the converter offers it
+CHANNEL_ID = "00050000105A4533"
+CHANNEL_NAME = "Zero Escape: Virtue's Last Reward"
+CHANNEL_CODE = "ZE31"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+# First try: only the settings every channel game has had (game thread on core 0, the others on all three); tuned after the console's log
+RUN_ENV = "NATIV_CORE_OTHER=012"

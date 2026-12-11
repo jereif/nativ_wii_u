@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <time.h>
 #ifdef _WIN32
@@ -164,8 +165,17 @@ static void unlock(Ctx *x, int id) {
 static void h_init(Cpu *c) { pthread_mutex_lock(&lock); const int was = inited; inited = 1; pthread_mutex_unlock(&lock); RET(was ? TR_ALREADY_INITIALIZED : 0); }
 static void h_term(Cpu *c) { pthread_mutex_lock(&lock); const int was = inited; inited = 0; pthread_mutex_unlock(&lock); RET(was ? 0 : TR_NOT_INITIALIZED); }
 static void h_create_context(Cpu *c) {   /* (SceNpTrophyContext *, const SceNpCommunicationId *, signature, options) */
-	if (!A0 || !A1) { RET(TR_INVALID_ARGUMENT); return; }
-	char comm[16]; snprintf(comm, sizeof comm, "%.9s_%02u", (const char *)G(A1), (unsigned)RD8(A1 + 10));   /* {data[9], term, num, dummy} */
+	if (!A0) { RET(TR_INVALID_ARGUMENT); return; }
+	char comm[16];
+	if (A1) snprintf(comm, sizeof comm, "%.9s_%02u", (const char *)G(A1), (unsigned)RD8(A1 + 10));   /* {data[9], term, num, dummy} */
+	else {   /* no id: the app's own (newer SDKs pass NULL; the firmware takes it from the title -- Zero Escape: Virtue's Last Reward
+		  * stopped at "an error occurred while installing the trophies", 2026-12-10): the one folder under app0:sce_sys/trophy */
+		char d[1024]; host_path_str("app0:sce_sys/trophy", d, sizeof d);
+		DIR *dir = opendir(d); struct dirent *de; comm[0] = 0;
+		while (dir && (de = readdir(dir))) if (de->d_name[0] != '.' && strlen(de->d_name) == 12) { snprintf(comm, sizeof comm, "%s", de->d_name); break; }
+		if (dir) closedir(dir);
+		if (!comm[0]) { RET(TR_INVALID_ARGUMENT); return; }
+	}
 	pthread_mutex_lock(&lock);
 	for (int i = 0; i < MAXCTX; i++) if (ctxs[i].used && !strcmp(ctxs[i].comm, comm)) { pthread_mutex_unlock(&lock); RET(TR_CONTEXT_ALREADY_EXISTS); return; }
 	int k = 0; while (k < MAXCTX && ctxs[k].used) k++;

@@ -13,6 +13,10 @@ status = "supported"
 # why): the code is over 32 MiB, so it goes as an installable title (NATIV_BIG_TEXT=1) and memory is the tight part
 [wiiu]
 APP = "mk9"
+# its channel (tools/wup/make_title.py) and whether the converter offers it
+CHANNEL_ID = "00050000104D4B39"
+CHANNEL_NAME = "Mortal Kombat"
+CHANNEL_CODE = "MK09"
 VARIANT = "abi"
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
 BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"

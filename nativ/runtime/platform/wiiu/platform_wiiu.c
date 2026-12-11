@@ -215,6 +215,10 @@ static void read_overrides(const char *path) {
 void plat_wiiu_startup(int *argc, char ***argv) {
 	WHBProcInit();
 	plat_wiiu_console_init();
+#ifdef NATIV_CONSOLE_LOCK
+	/* (2026-12-11) a converted game: only on the console whose otp.bin it was made with (console_lock_wiiu.c) */
+	{ void plat_wiiu_console_lock(const char *expect); plat_wiiu_console_lock(NATIV_CONSOLE_LOCK); }
+#endif
 	static char *args[16]; int n = 0;
 	args[n++] = "nativ";
 	/* (2026-12-02) installed as a title (a WUP, on the console's drive): its launch.txt is in the title's own content folder; run from the

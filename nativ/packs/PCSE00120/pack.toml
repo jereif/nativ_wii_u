@@ -17,6 +17,14 @@ IHOOKS = "0x8104f400:p4g_angle_guard"
 # functions, -Os, no LTO. -Os: the code is near the RPX's ~32 MB .text limit
 [wiiu]
 APP = "p4g"
+# its channel (tools/wup/make_title.py) and whether the converter offers it
+CHANNEL_ID = "0005000010503447"
+CHANNEL_NAME = "Persona 4 Golden"
+CHANNEL_CODE = "P4G1"
+CONVERTER = "tested: lento en escenas 3D pesadas | slow in heavy 3D scenes"
+# its .mp4s re-encoded 640x368 (too heavy as they are): made into movie_wiiu, carried in the channel in place of the originals
+DATA_PREPARE = "p4g_videos.py"
+DATA_OVERLAY = "movie_wiiu=data/movie"
 VARIANT = "asm"                                # recomp_wiiu_asm
 RECOMP_FLAGS = "--ppc-asm --abi-calls --abi-indirect"
 # NATIV_HOT_O3: the two parts with the main thread's hottest functions in a 13.7 fps scene (the draw-list walker 0x812b1978: 25%),
