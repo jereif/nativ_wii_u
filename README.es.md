@@ -206,6 +206,8 @@ Para jugar sin pasar por todos los pasos a mano: el conversor arma un **canal de
 
 Sin ventana: `python nativ-wiiu/tools/convert.py --list` muestra los juegos convertibles, y `convert.py --game <carpeta> --otp <otp.bin> [--firmware <PUP>] [--lang es|en]` hace lo mismo. Su registro queda en `<salida>/convert.log`.
 
+**Pantalla táctil y panel trasero de la PS Vita:** la pantalla táctil de la Vita es la del GamePad (un dedo). Para el **panel trasero** usá **ZL + stick derecho + ZR**: mantené **ZL** apretado, mové el cursor con el **stick derecho** y apretá **ZR** para tocar ahí. Mientras ZL está apretado, ZL, ZR y el stick derecho no le llegan al juego (el stick izquierdo y los botones sí).
+
 **Cambiar el idioma del juego:** el juego le pregunta a la "consola" en qué idioma está, y Nativ responde inglés. Para otro idioma, creá en la SD el archivo `sd:/nativ/<TITLE_ID>/override.txt` (por ejemplo `sd:/nativ/PCSF00438/override.txt` para *God of War II*; *God of War* usa `sd:/nativ/PCSF00438-gow1/override.txt`) con esta línea:
 ```text
 RECOMP_GAME_LANGUAGE=spanish
