@@ -14,7 +14,7 @@ repackaged here).
                                       on the PATH)
 
 Never in it: anything under dump/ or build/ (games, firmware, channels), otp.bin or licences. Default out:
-nativ-wiiu/build/release/ProjectNativ-WiiU. Run it with the project's Python on the machine that has MSYS2 in C:\\msys64."""
+nativ-wiiu/build/package/ProjectNativ-WiiU (a folder already used -- games or channels in it -- is never wiped). Run it with the project's Python on the machine that has MSYS2 in C:\\msys64."""
 import fnmatch, os, shutil, subprocess, sys, sysconfig
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -120,8 +120,13 @@ def launcher(out):
 
 
 def main():
-    out = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(NWU, "build", "release", FOLDER))
-    if os.path.isdir(out): shutil.rmtree(out)
+    out = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(NWU, "build", "package", FOLDER))
+    if os.path.isdir(out):
+        # (2026-12-11) a release folder somebody used holds their games and channels: it is never wiped, only a clean one
+        used = [d for d in (os.path.join(out, "nativ", "dump"), os.path.join(out, "nativ-wiiu", "build", "converted"))
+                if os.path.isdir(d) and os.listdir(d)]
+        if used: sys.exit(f"make_release: {out} has been used (games or channels in {used[0]}): not deleted -- give another folder")
+        shutil.rmtree(out)
     project_files(out)
     python(out)
     msys(out)
