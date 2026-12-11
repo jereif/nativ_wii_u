@@ -117,10 +117,17 @@ def posix_tools():
 def check_tools():
     root = os.path.dirname(NATIV)
     if " " in root: fail(L(f"la carpeta del programa no puede tener espacios en su ruta ({root}): movela, por ejemplo a C:\\ProjectNativ-WiiU", f"the program's folder can't have spaces in its path ({root}): move it, for example to C:\\ProjectNativ-WiiU"))
-    dkp = os.environ.get("DEVKITPRO_WIN", r"C:\devkitPro\opt\devkitpro")
-    gcc = os.path.join(dkp, "devkitPPC", "bin", "powerpc-eabi-gcc.exe" if os.name == "nt" else "powerpc-eabi-gcc")
-    if not os.path.isfile(gcc): fail(L(f"falta devkitPro: instalalo con su instalador oficial (https://devkitpro.org/wiki/Getting_Started), con el paquete wiiu-dev, en C:\\devkitPro. No se encontró {gcc}", f"devkitPro is missing: install it with its official installer (https://devkitpro.org/wiki/Getting_Started), with the wiiu-dev package, in C:\\devkitPro. {gcc} wasn't found"))
-    if not os.path.isdir(os.path.join(dkp, "wut", "include")): fail(L(f"wut no está instalado en {dkp}", f"wut isn't installed in {dkp}"))
+    # devkitPro: its Windows installer puts it in C:\devkitPro (devkitPPC beside it); MSYS2's pacman in C:\devkitPro\opt\devkitpro
+    exe = "powerpc-eabi-gcc.exe" if os.name == "nt" else "powerpc-eabi-gcc"
+    places = [os.environ["DEVKITPRO_WIN"]] if os.environ.get("DEVKITPRO_WIN") else [r"C:\devkitPro\opt\devkitpro", r"C:\devkitPro"]
+    dkp = next((d for d in places if os.path.isfile(os.path.join(d, "devkitPPC", "bin", exe))), places[0])
+    gcc = os.path.join(dkp, "devkitPPC", "bin", exe)
+    if os.name == "nt":   # (build.sh's paths: /c/... for the shell, C:/... for the compiler's specs)
+        drive, rest = os.path.splitdrive(dkp)
+        os.environ["DKP_POSIX"] = "/" + drive[0].lower() + rest.replace("\\", "/")
+        os.environ["DEVKITPRO"] = dkp.replace("\\", "/")
+    if not os.path.isfile(gcc): fail(L(f"falta devkitPro con el paquete wiiu-dev: instalalo con su instalador oficial (https://devkitpro.org/wiki/Getting_Started) en C:\\devkitPro y después, en su MSYS2, pacman -S wiiu-dev. No se encontró {gcc}", f"devkitPro with the wiiu-dev package is missing: install it with its official installer (https://devkitpro.org/wiki/Getting_Started) in C:\\devkitPro, then in its MSYS2 run pacman -S wiiu-dev. {gcc} wasn't found"))
+    if not os.path.isdir(os.path.join(dkp, "wut", "include")): fail(L(f"falta wut (el paquete wiiu-dev) en {dkp}: en el MSYS2 de devkitPro, pacman -S wiiu-dev", f"wut (the wiiu-dev package) is missing in {dkp}: in devkitPro's MSYS2, pacman -S wiiu-dev"))
     if not os.path.isfile(PY): fail(L(f"falta el entorno de Python del proyecto: {PY}", f"the project's Python environment is missing: {PY}"))
     # the pipeline's library (datadir.py): this program's nativ/dump, where wiiu_game.py and make_title.py read -- without the
     # folder it would pick the player's default library (%LOCALAPPDATA%) and the Wii U build wouldn't find the game
