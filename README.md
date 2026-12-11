@@ -206,6 +206,9 @@ To play without doing every step by hand: the converter builds a **Wii U channel
 
 Without the window: `python nativ-wiiu/tools/convert.py --list` lists the convertible games, and `convert.py --game <folder> --otp <otp.bin> [--firmware <PUP>] [--lang es|en]` does the same. Its log is `<output>/convert.log`.
 
+> [!IMPORTANT]
+> **Disable the FTPiiU plugin before playing.** With FTPiiU active the console may freeze when pressing HOME. Disable it from Aroma's plugin menu (**L + D-pad Down + −**) and turn it back on only when you want to transfer files over the network.
+
 **PS Vita touch screen and rear panel:** the Vita's touch screen is the GamePad's (one finger). For the **rear panel** use **ZL + right stick + ZR**: hold **ZL**, move the cursor with the **right stick** and press **ZR** to touch there. While ZL is held, ZL, ZR and the right stick don't reach the game (the left stick and the buttons do).
 
 **Changing the game's language:** the game asks the "console" which language it is set to, and Nativ answers English. For another language, create the file `sd:/nativ/<TITLE_ID>/override.txt` on the SD card (for example `sd:/nativ/PCSF00438/override.txt` for *God of War II*; *God of War* uses `sd:/nativ/PCSF00438-gow1/override.txt`) with this line:
