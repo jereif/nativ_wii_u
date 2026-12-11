@@ -74,7 +74,11 @@ static uint64_t setbuf_guest_count(uint64_t n) {
  * on how fast the host loads, which a gate frame mustn't. */
 static uint64_t vidle, vb_active_edge, vb_idle_edge, vb_active_us;
 static uint64_t vb_now(void), wall_edges(void);
-static int clock_idle(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_CLOCK_IDLE"); v = e && *e == '1'; } return v; }
+/* RECOMP_CLOCK_IDLE=2 (a game's pack): the same, and from the start too -- before any vblank wait the clock moved only by
+ * polling reads, and The Walking Dead's boot, which waits on timers before it draws its first frame, sat at its loading
+ * picture for good (2026-12-10). 1 keeps the clock still until the first wait (the games that use it booted that way) */
+static int clock_idle_mode(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_CLOCK_IDLE"); v = e && (*e == '1' || *e == '2') ? *e - '0' : 0; } return v; }
+static int clock_idle(void) { return clock_idle_mode() != 0; }
 enum { VB_IDLE_EDGES = 15 };   /* no vblank wait for this long (250 ms) is a load, not a slow frame (a VERIFY build's count window runs frames at a few fps) */
 static int overlay_paused(void);
 static void vclock_idle_locked(void) {   /* (vclock_m held) */
@@ -86,8 +90,13 @@ static void vclock_idle_locked(void) {   /* (vclock_m held) */
 }
 static void vclock_idle(void) {
 	if (!clock_idle()) return;
-	const uint64_t aus = __atomic_load_n(&vb_active_us, __ATOMIC_RELAXED);
-	if (!aus) return;
+	uint64_t aus = __atomic_load_n(&vb_active_us, __ATOMIC_RELAXED);
+	if (!aus) {
+		if (clock_idle_mode() != 2) return;
+		uint64_t now = now_us(), zero = 0;   /* (=2: the boot counts as active from the first time read, so a boot with no frame is a load) */
+		if (__atomic_compare_exchange_n(&vb_active_us, &zero, now, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) __atomic_store_n(&vb_active_edge, wall_edges() + 1, __ATOMIC_RELAXED);
+		return;
+	}
 	if (!overlay_paused() && now_us() <= aus + (uint64_t)VB_IDLE_EDGES * 16667ull) return;
 	pthread_mutex_lock(&vclock_m); vclock_idle_locked(); pthread_mutex_unlock(&vclock_m);
 }

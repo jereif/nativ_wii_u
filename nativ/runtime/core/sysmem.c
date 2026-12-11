@@ -111,8 +111,11 @@ static void h_block_base(Cpu *c) {
 }
 /* (SceKernelFreeMemorySizeInfo *info): no real budget is tracked (guest_alloc just grows the
  * arena), so a generous fixed figure -- enough that a game's own low-memory logic doesn't trip */
+/* the free memory reported: 200 MB of each kind; a game's pack may set another, NATIV_FREE_MEM_MB (The Walking Dead
+ * takes all the CDRAM it is told of in one block, 2026-12-10: 200 MB did not fit the Wii U's guest heap) */
 static void h_free_mem_size(Cpu *c) {
-	uint32_t sz = RD32(A0) ? RD32(A0) : 0x10, free_bytes = 200u << 20;
+	static uint32_t mb; if (!mb) { const char *e = getenv("NATIV_FREE_MEM_MB"); mb = e && atoi(e) > 0 ? (uint32_t)atoi(e) : 200u; }
+	uint32_t sz = RD32(A0) ? RD32(A0) : 0x10, free_bytes = mb << 20;
 	memset(G(A0), 0, sz); WR32(A0, sz);
 	if (sz >= 8) WR32(A0 + 4, free_bytes);
 	if (sz >= 12) WR32(A0 + 8, free_bytes);

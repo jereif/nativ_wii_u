@@ -164,6 +164,12 @@ static int readonly_refused(const char *what, const char *gp, const char *hp) {
  * since: Killzone's sound streamer closes one of its files twice, and the second close took the room server's
  * connection to another player with it (a Vita's second close just fails). */
 static uint8_t owned[4096];
+/* NATIV_IO_STAT_CACHE=1 (a game's pack): sceIoGetstatByFd on a file opened read-only answers from the first fstat, kept
+ * until the close -- on the Wii U each fstat goes to the SD (FSAGetStatFile), and The Walking Dead asked often enough
+ * before a choice to spend ~42 ms a frame there (2026-12-10). Nothing of ours writes a read-only fd, so it can't go stale */
+static uint8_t st_ro[4096], st_have[4096];
+static struct stat st_kept[4096];
+static int stat_cache_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_IO_STAT_CACHE"); v = e && *e == '1'; } return v; }
 uint32_t io_guest_fd(int fd) { if (fd >= 0 && fd < 4096) __atomic_store_n(&owned[fd], 1, __ATOMIC_RELEASE); return (uint32_t)fd + 0x100; }
 /* RECOMP_ADDCONT_MARKERS="<add-on>/<file> ...": files a game opens to tell whether an add-on is owned, and never reads.
  * Every add-on counts as owned (apputil.c h_drm_open); a game that checks one by such a file gets the file, made empty
@@ -211,12 +217,14 @@ static void h_io_open(Cpu *c) {   /* (path, SCE_O_* flags, mode) -> fd */
 	if (mode == O_RDONLY) addcont_marker(gp, hp);
 	int fd = open(hp, mode, 0644), e = errno;
 	fprintf(stderr, "    open %s -> %s%s (fd %#x)\n", (char *)G(A0), hp, fd < 0 ? " (not found)" : "", fd < 0 ? 0 : (uint32_t)fd + 0x100);
+	if (fd >= 0 && fd < 4096) { __atomic_store_n(&st_have[fd], 0, __ATOMIC_RELEASE); __atomic_store_n(&st_ro[fd], mode == O_RDONLY ? 1 : 0, __ATOMIC_RELEASE); }
 	RET(fd < 0 ? sce_err(e) : io_guest_fd(fd));
 }
 static int hfd(uint32_t fd) { const int h = fd >= 0x100 && fd < 0x100 + 4096 ? (int)(fd - 0x100) : -1; return h >= 0 && __atomic_load_n(&owned[h], __ATOMIC_ACQUIRE) ? h : -1; }
 static void h_io_close(Cpu *c) {
 	const int h = hfd(A0);
 	if (h < 0 || !__atomic_exchange_n(&owned[h], 0, __ATOMIC_ACQ_REL)) { fprintf(stderr, "    close fd %#x: not open (closed twice?)\n", A0); RET(SCE_EBADF); return; }   /* (nothing of ours to close) */
+	__atomic_store_n(&st_have[h], 0, __ATOMIC_RELEASE); __atomic_store_n(&st_ro[h], 0, __ATOMIC_RELEASE);
 	RET(close(h) < 0 ? SCE_EBADF : 0);
 }
 /* the kernel's copy into guest memory doesn't fault on a page the texture watch made read-only, it
@@ -345,8 +353,10 @@ static void h_io_getstat(Cpu *c) {
 	put_stat(A1, &s); RET(0);
 }
 static void h_io_getstat_fd(Cpu *c) {
-	struct stat s;
-	if (fstat(hfd(A0), &s) < 0) { RET(SCE_EBADF); return; }
+	struct stat s; const int h = hfd(A0);
+	if (h >= 0 && stat_cache_on() && __atomic_load_n(&st_ro[h], __ATOMIC_ACQUIRE) && __atomic_load_n(&st_have[h], __ATOMIC_ACQUIRE)) { s = st_kept[h]; put_stat(A1, &s); RET(0); return; }
+	if (fstat(h, &s) < 0) { RET(SCE_EBADF); return; }
+	if (h >= 0 && stat_cache_on() && __atomic_load_n(&st_ro[h], __ATOMIC_ACQUIRE)) { st_kept[h] = s; __atomic_store_n(&st_have[h], 1, __ATOMIC_RELEASE); }
 	put_stat(A1, &s); RET(0);
 }
 /* (path, SceIoStat *, SCE_CST_* bits): MODE 1 (the user rwx bits), SIZE 4 (truncate: FIOS's

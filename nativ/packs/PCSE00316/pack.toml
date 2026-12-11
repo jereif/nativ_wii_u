@@ -1,0 +1,28 @@
+# The Walking Dead (PCSE00316): started from the pack packs.py generate made, then edited by hand. Experimental: no hooks.
+# Built for the Wii U as an installable title (channel TWD), like Hotline Miami and Angry Birds Trilogy (2026-12-10).
+NAME = "The Walking Dead"
+TIER = "experimental"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2"
+
+[versions."1.00"]
+sha256 = "91ead5dd5bc627a64bdcc20f9d82d9ad688794817f358db7ed7a552f57027f6e"
+status = "supported"
+
+# The Wii U build: nativ-wiiu/tools/wiiu_game.py PCSE00316 show|launch|build|push
+[wiiu]
+APP = "walkingdead"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+# It reserves all the free memory it is told of as one CDRAM block: 160 MB (200 did not fit the Wii U; 112 was too little, a null store loading episode 1, on PC too: 2026-12-10)
+# 4 MB textures found no memory (characters drawn white): the texture pool, as Angry Birds Trilogy, and PVRTC textures of 512
+# and more at half size (PVR_HALF: decoded they are 4 MB; then the host ran dry in a shader translation), 2026-12-10
+# The arena 48 MB (at 24 the heaviest scenes still waited ~58 ms a frame); no FETCH_SYNC (Persona 4 Golden's, copied by mistake);
+# textures unused for 2 s freed when the pool is full, by time (a scene loading presents no frames): EVICT_MS, 2026-12-10.
+# SCALE=960:720: the 960x544 scenes drawn 720 wide (GPU 57-102 -> 34-63 ms a frame). RECOMP_CLOCK=fixed with IDLE=2: game
+# time follows frames, so a choice's timer stops while the game stalls (IDLE=2: its boot waits on timers before a frame).
+# IO_STAT_CACHE: GetstatByFd took ~42 ms a frame before a choice (2026-12-10).
+# Decoded textures tiled (RGBA_TILE): the GPU took 57-102 ms a frame reading them linear, 2026-12-10.
+# The pool from 128 KB blocks (most textures, halved, are 256 KB to 1 MB) and 80 MB of it; the arena 24 MB: at 8 the graphics
+# thread waited 50-97 ms a frame for room in it, 2026-12-10
+RUN_ENV = "NATIV_CORE_OTHER=012 NATIV_GX2_ARENA_MB=48 NATIV_GX2_VCACHE_MB=1 NATIV_WIIU_HOST_MB=248 NATIV_FREE_MEM_MB=160 NATIV_GX2_TEX_POOL_MB=80 NATIV_GX2_TEX_POOL_UNIT_KB=128 NATIV_GX2_PVR_HALF=512 NATIV_GX2_EVICT_MS=2000 NATIV_GX2_RGBA_TILE=1 NATIV_GX2_SCALE=960:720 RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=2 NATIV_IO_STAT_CACHE=1"
