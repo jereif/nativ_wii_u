@@ -128,6 +128,11 @@ static void gh_selftest(void) {   /* NATIV_GUARD_TEST=1: one buffer overrun and 
 #endif
 static void tex_mem_report(void);   /* (below the textures' table) */
 #define STAGE(s) (gx_stage = (s))
+/* NATIV_GX2_DCSTORE=1 (real Wii U): use DCStoreRange/DCStoreRangeNoSync (dcbst) instead of DCFlushRange (dcbf) for
+ * CPU-written buffers and textures read by the GPU, keeping valid lines warm in Espresso's L1/L2 caches. */
+static int gx2_dcstore(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_GX2_DCSTORE"); v = e && *e == '1'; if (v) fprintf(stderr, "gx2: CPU->GPU cache flush uses DCStoreRange (NATIV_GX2_DCSTORE=1)\n"); } return v; }
+#define GX2_DC_STORE(p, n) do { if (gx2_dcstore()) DCStoreRange((p), (n)); else DCFlushRange((p), (n)); } while (0)
+#define GX2_DC_STORE_NOSYNC(p, n) do { if (gx2_dcstore()) DCStoreRangeNoSync((p), (n)); else DCFlushRangeNoSync((p), (n)); } while (0)
 
 static int log_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_GX2_LOG"); v = e && *e == '1'; } return v; }
 static uint32_t frame_no;
@@ -374,20 +379,30 @@ typedef struct { uint32_t key, w, h; GX2DepthBuffer db; GX2Texture tex; uint32_t
 #define NTARGETS 64
 static Target targets[NTARGETS]; static int ntargets;
 static Depth depths[NTARGETS]; static int ndepths;
-/* NATIV_GX2_SCALE=<from>:<to> (a game's pack): colour targets and depth buffers <from> pixels wide are made <to> wide, their height
- * in proportion, and the draws' viewport and scissor scaled to match. The game's sizes are kept as the targets' own (t->w, t->h):
- * lookups, texture matching and the copy to a larger texture go by them, and that copy stretches the small picture back, so the
- * game's texture coordinates still hold. For a 3D pass bound by pixels (Persona 4 Golden's 840x476, 2026-12-07). Programs reading
- * the window position see the small target's pixels */
+/* NATIV_GX2_SCALE=<from>:<to>[,<from2>:<to2>...] (a game's pack): colour targets and depth buffers <from> pixels wide are made
+ * <to> wide, their height in proportion, and the draws' viewport and scissor scaled to match. The game's sizes are kept as the
+ * targets' own (t->w, t->h): lookups, texture matching and the copy to a larger texture go by them, and that copy stretches the
+ * small picture back, so the game's texture coordinates still hold. For a 3D pass bound by pixels (Persona 4 Golden's 840x476,
+ * 2026-12-07) or an oversized shadow map (1024:512). Programs reading the window position see the small target's pixels */
 static uint32_t scaled(uint32_t w, uint32_t v) {   /* a dimension v of a target w wide, as made */
-	static int from = -1, to;
-	if (from < 0) {
-		const char *e = getenv("NATIV_GX2_SCALE"); char *x = 0;
-		from = e ? (int)strtoul(e, &x, 10) : 0; to = from && x && *x == ':' ? atoi(x + 1) : 0;
-		if (to < 64 || to >= from) from = 0;
-		if (from) fprintf(stderr, "gx2: %d-wide targets drawn %d wide (NATIV_GX2_SCALE)\n", from, to);
+	static int n = -1, from[8], to[8];
+	if (n < 0) {
+		n = 0;
+		const char *e = getenv("NATIV_GX2_SCALE");
+		while (e && *e && n < 8) {
+			char *x = 0;
+			int f = (int)strtoul(e, &x, 10);
+			int t = f && x && *x == ':' ? (int)strtoul(x + 1, &x, 10) : 0;
+			if (f && t >= 64 && t < f) {
+				from[n] = f; to[n] = t; n++;
+				fprintf(stderr, "gx2: %d-wide targets drawn %d wide (NATIV_GX2_SCALE)\n", f, t);
+			}
+			while (x && *x && *x != ',') x++;
+			e = x && *x == ',' ? x + 1 : 0;
+		}
 	}
-	return from && w == (uint32_t)from ? (v * (uint32_t)to + (uint32_t)from / 2u) / (uint32_t)from : v;
+	for (int i = 0; i < n; i++) if (w == (uint32_t)from[i]) return (v * (uint32_t)to[i] + (uint32_t)from[i] / 2u) / (uint32_t)from[i];
+	return v;
 }
 /* (2026-12-09) targets and depth buffers neither drawn to nor sampled for TARGET_IDLE frames freed, their slots reused: a game that
  * makes its render targets at new sizes (Hotline Miami, at each respawn: 11 targets, then 33) filled the console's heap with
@@ -455,7 +470,7 @@ static Depth *get_depth(uint32_t key, uint32_t w, uint32_t h) {
 }
 
 /* ---------------------------------------------------------------- textures (level 0, as RGBA8) */
-typedef struct { uint32_t data, format, w, h, palette, sig; uint32_t checked; GX2Texture tex; uint32_t gen, inv_gen; GX2Texture tex_srgb; uint32_t srgb_gen; int r8; void *img[3]; int bc; int u16; uint32_t span, scan_at, scan_h[32]; uint8_t scan_ok; uint8_t half; uint32_t used_ms; GX2Surface stage; int cpu_tiled; } Tex;   /* stage: a BC texture's linear copy, the GPU copying it into the tiled one (C_TEXCOPY) */   /* bc: 8 or 16 -- a UBC1/2/3 texture kept as BC1/2/3, its blocks copied */   /* r8: a linear U8 texture kept as UNORM_R8, its rows copied as they are */   /* tex_srgb: tex seen as SRGB_R8_G8_B8_A8 (srgb_hw), made again when gen moves on */   /* gen: uploads (game thread); inv_gen: the main thread's last invalidation of it */
+typedef struct { uint32_t data, format, w, h, palette, sig; uint32_t checked; GX2Texture tex; uint32_t gen, inv_gen; GX2Texture tex_srgb; uint32_t srgb_gen; int r8; void *img[3]; int bc; int u16; uint32_t span, scan_at, scan_h[32]; uint8_t scan_ok; uint8_t half; uint8_t cube; uint32_t used_ms; GX2Surface stage; int cpu_tiled; } Tex;   /* stage: a BC texture's linear copy, the GPU copying it into the tiled one (C_TEXCOPY) */   /* bc: 8 or 16 -- a UBC1/2/3 texture kept as BC1/2/3, its blocks copied */   /* r8: a linear U8 texture kept as UNORM_R8, its rows copied as they are */   /* tex_srgb: tex seen as SRGB_R8_G8_B8_A8 (srgb_hw), made again when gen moves on */   /* gen: uploads (game thread); inv_gen: the main thread's last invalidation of it */
 #define NTEX 1024
 static Tex texs[NTEX]; static int ntex, tex_next;
 static uint32_t gx_tex_leftout;   /* (textures that found no memory, all of them: note_once says only the first) */
@@ -562,7 +577,7 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 					if (off + eb <= s->imageSize) memcpy(img + off, tmp + ((size_t)by * nbx + bx) * eb, eb);
 				}
 			free(tmp);
-			DCFlushRange(s->image, s->imageSize);
+			GX2_DC_STORE(s->image, s->imageSize);
 			e->cpu_tiled = 1;
 			e->gen++;
 			pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)rowb * nby;
@@ -575,7 +590,7 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		if (!st->image) { free(tmp); return; }
 		for (uint32_t y = 0; y < nby; y++) memcpy((uint8_t *)st->image + (size_t)y * st->pitch * (uint32_t)e->bc, tmp + (size_t)y * rowb, rowb);
 		free(tmp);
-		DCFlushRange(st->image, st->imageSize);
+		GX2_DC_STORE(st->image, st->imageSize);
 		TexCopyRec *cr = (TexCopyRec *)arena_alloc(sizeof *cr);
 		if (cr) { cr->src = *st; cr->dst = s; push(C_TEXCOPY, cr); }
 		vc_retire(st->image, 0); st->image = 0;   /* (freed VC_AGE frames on, once the GPU has copied it) */
@@ -583,9 +598,32 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)rowb * nby;
 		return;
 	}
+	if (e->cube) {   /* 6-face RGBA8 cube map (+X -X +Y -Y +Z -Z): tiled 1D thin1 via tile32 for real Wii U Latte hardware */
+		const uint32_t fw = t->width, fh = t->height;
+		const uint32_t slice_bytes = s->imageSize / 6u;
+		uint8_t *buf = (uint8_t *)malloc((size_t)fw * fh * 4u);
+		if (!buf) return;
+		const int tiled = s->tileMode != GX2_TILE_MODE_LINEAR_ALIGNED;
+		for (int f = 0; f < 6; f++) {
+			GfxTexture ft; gfx_texture_face(t, f, &ft);
+			gfx_decode_texture_rgba8(&ft, buf);
+			uint8_t *dst = (uint8_t *)s->image + (size_t)f * slice_bytes;
+			if (tiled) {
+				GX2Surface fs = *s; fs.depth = 1; fs.image = dst; fs.imageSize = slice_bytes;
+				tile32(&fs, (const uint32_t *)buf, fw, fh, fw);
+			} else {
+				for (uint32_t y = 0; y < fh; y++) memcpy(dst + (size_t)y * s->pitch * 4u, buf + (size_t)y * fw * 4u, (size_t)fw * 4u);
+			}
+		}
+		free(buf);
+		GX2_DC_STORE(s->image, s->imageSize);
+		e->gen++;
+		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)fw * fh * 4u * 6u;
+		return;
+	}
 	if (e->u16) {   /* the guest's 16-bit texels in row order straight into the surface (its component map places them) */
 		gfx_texture_texels16(t, (uint16_t *)s->image, s->pitch);
-		DCFlushRange(s->image, s->imageSize);
+		GX2_DC_STORE(s->image, s->imageSize);
 		e->gen++;
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)t->width * t->height * 2;
 		return;
@@ -597,7 +635,7 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		if (!e->img[1]) { e->img[0] = s->image; e->img[1] = gpu_alloc_big(s->imageSize, s->alignment); e->img[2] = gpu_alloc_big(s->imageSize, s->alignment); }
 		if (e->img[1] && e->img[2]) s->image = e->img[(e->gen + 1u) % 3u];
 		for (uint32_t y = 0; y < t->height; y++) memcpy((uint8_t *)s->image + (size_t)y * s->pitch, G(t->data + y * stride), t->width);
-		DCFlushRange(s->image, s->imageSize);
+		GX2_DC_STORE(s->image, s->imageSize);
 		e->gen++;
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)t->width * t->height;
 		return;
@@ -663,7 +701,7 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 				dst[x] = ((uint32_t)r << 24) | ((uint32_t)g << 16) | ((uint32_t)bl << 8) | 0xffu;
 			}
 		}
-		DCFlushRange(s->image, s->imageSize);
+		GX2_DC_STORE(s->image, s->imageSize);
 		e->gen++;
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)w * h * 4;
 		return;
@@ -688,7 +726,7 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 				for (int k = 0; k < 4; k++) d[k] = (uint8_t)((r0[k] + r0[k + 4] + r1[k] + r1[k + 4] + 2u) >> 2);
 		}
 		if (tiled) tile32(s, (const uint32_t *)lin, hw, hh, hw);
-		DCFlushRange(s->image, s->imageSize);
+		GX2_DC_STORE(s->image, s->imageSize);
 		e->gen++;
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)hw * hh * 4;
 		return;
@@ -699,7 +737,7 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		if (!lin) return;
 		gfx_decode_texture_rgba8(t, lin);
 		tile32(s, (const uint32_t *)lin, t->width, t->height, t->width);
-		DCFlushRange(s->image, s->imageSize);
+		GX2_DC_STORE(s->image, s->imageSize);
 		e->gen++;
 		pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)t->width * t->height * 4;
 		return;
@@ -718,7 +756,7 @@ static void tex_upload(Tex *e, const GfxTexture *t) {
 		}
 	}
 	if (!direct) { for (uint32_t y = 0; y < t->height; y++) memcpy((uint8_t *)s->image + (size_t)y * s->pitch * 4, buf + (size_t)y * t->width * 4, (size_t)t->width * 4); free(buf); }
-	DCFlushRange(s->image, s->imageSize);
+	GX2_DC_STORE(s->image, s->imageSize);
 	e->gen++;
 	pg.tex_up += tnow() - t0; pg.tex_ups++; pg.tex_up_bytes += (uint64_t)t->width * t->height * 4;
 }
@@ -754,9 +792,13 @@ static Tex *get_tex(const GfxTexture *t) {
 }
 static Tex *get_tex_(const GfxTexture *t) {
 	if (!t->data || !t->width || !t->height) return 0;
-	if (((t->u_mode >> 4) & 3) == 3) { note_once("cube map texture (not supported: drawn white)", t->format, "format %#x %ux%u at %#x", t->format, t->width, t->height, t->data); return 0; }
+	const int is_cube = ((t->u_mode >> 4) & 3) == 3;
 	Tex *e = 0;
-	for (int i = 0; i < ntex; i++) if (texs[i].data == t->data && texs[i].format == t->format && texs[i].w == t->width && texs[i].h == t->height && texs[i].palette == t->palette) { e = &texs[i]; break; }
+	static int16_t tex_fast[256];
+	const uint32_t th = (((t->data >> 4) ^ (t->format * 2654435761u) ^ ((uint32_t)t->width << 16) ^ (uint32_t)t->height ^ t->palette ^ (uint32_t)(is_cube << 20)) * 2654435761u) >> 24;
+	const int tf = tex_fast[th] - 1;
+	if (tf >= 0 && tf < ntex && texs[tf].data == t->data && texs[tf].format == t->format && texs[tf].w == t->width && texs[tf].h == t->height && texs[tf].palette == t->palette && texs[tf].cube == (uint8_t)is_cube) e = &texs[tf];
+	else for (int i = 0; i < ntex; i++) if (texs[i].data == t->data && texs[i].format == t->format && texs[i].w == t->width && texs[i].h == t->height && texs[i].palette == t->palette && texs[i].cube == (uint8_t)is_cube) { e = &texs[i]; tex_fast[th] = (int16_t)(i + 1); break; }
 	if (e) {
 		if (e->checked != frame_no) { e->checked = frame_no; const uint64_t t0 = tnow(); uint32_t sg = tex_sig(t); pg.tex_sig += tnow() - t0; if (sg != e->sig) { e->sig = sg; tex_upload(e, t); scan_base(e); } }
 		return e;
@@ -765,25 +807,26 @@ static Tex *get_tex_(const GfxTexture *t) {
 	if (!e && ntex < NTEX) e = &texs[ntex++];
 	else if (!e) { e = &texs[tex_next++ % NTEX]; if (e->img[1]) { for (int k = 0; k < 3; k++) if (e->img[k]) gpu_free(e->img[k]); } else if (e->tex.surface.image) gpu_free(e->tex.surface.image); if (e->stage.image) gpu_free(e->stage.image); }   /* (full: the oldest goes -- a draw still queued may read it: rare) */
 	memset(e, 0, sizeof *e);
+	e->cube = (uint8_t)is_cube;
 	GX2Surface *s = &e->tex.surface;
-	s->dim = GX2_SURFACE_DIM_TEXTURE_2D; s->width = t->width; s->height = t->height; s->depth = 1; s->mipLevels = 1;
+	s->dim = is_cube ? GX2_SURFACE_DIM_TEXTURE_CUBE : GX2_SURFACE_DIM_TEXTURE_2D; s->width = t->width; s->height = t->height; s->depth = is_cube ? 6 : 1; s->mipLevels = 1;
 	{ const uint32_t b = t->format >> 24, mn = pvr_half_min();
-	  if (mn && b >= 0x80 && b <= 0x83 && t->width >= mn && t->height >= 2 && ((t->u_mode >> 4) & 3) != 3) {   /* (any layout but a cube: PVRTC textures are swizzled) */
+	  if (!is_cube && mn && b >= 0x80 && b <= 0x83 && t->width >= mn && t->height >= 2) {   /* (any layout but a cube: PVRTC textures are swizzled) */
 		GfxTexture lv; if (gfx_texture_levels(t) > 1) gfx_texture_level(t, 1, &lv); else lv.width = lv.height = 0;
 		if (lv.width && lv.height && lv.width * 2u >= t->width && lv.height * 2u >= t->height) { e->half = 1; s->width = lv.width; s->height = lv.height; }   /* (its own level 1) */
 		else { e->half = 2; s->width = t->width / 2u; s->height = t->height / 2u; } } }   /* (no mips: decoded whole into pvr_scratch, each 2x2 averaged) */
 	/* U8, linear, no gamma: an R8 surface, the SWIZZLE1 mode as its component map (gfx_soft.c's table: the byte, 0 or 1 a channel) */
-	e->r8 = (t->format & 0xff000000u) == 0 && ((t->u_mode >> 4) & 3) == 0 && !t->palette && !GFX_TEX_GAMMA(t->format) && !getenv("NATIV_GX2_NO_R8");
+	e->r8 = !is_cube && (t->format & 0xff000000u) == 0 && ((t->u_mode >> 4) & 3) == 0 && !t->palette && !GFX_TEX_GAMMA(t->format) && !getenv("NATIV_GX2_NO_R8");
 	/* UBC1/2/3 (DXT1/3/5) in the natural component order: BC1/2/3 surfaces the texture unit decodes -- decoded to RGBA8 they took 4-8x
 	 * the memory, and GoW II's gameplay ran the host's heap dry (a calloc returned 0 in usse_get: a DSI, 2026-11-30). NATIV_GX2_NO_BC=1: decoded */
-	{ const uint32_t base = t->format >> 24; e->bc = !e->r8 && base >= 0x85 && base <= 0x87 && !((t->format >> 12) & 7) && !getenv("NATIV_GX2_NO_BC") ? (base == 0x85 ? 8 : 16) : 0; }
+	{ const uint32_t base = t->format >> 24; e->bc = !is_cube && !e->r8 && base >= 0x85 && base <= 0x87 && !((t->format >> 12) & 7) && !getenv("NATIV_GX2_NO_BC") ? (base == 0x85 ? 8 : 16) : 0; }
 	/* U4U4U4U4 kept as a 16-bit R4_G4_B4_A4 surface, its texels copied as they are and placed by the component map: decoded to
 	 * RGBA8 it took twice the memory, and Angry Birds Trilogy's 2048x2048 atlases (16 MB each so) ran the heap dry -- its menu
 	 * drawn white, 2026-12-10. A game's pack turns it on: NATIV_GX2_U16=1; otherwise decoded to RGBA8 as before */
-	e->u16 = !e->r8 && !e->bc && (t->format & 0xff000000u) == 0x02000000u && !t->palette && !GFX_TEX_GAMMA(t->format) && u16_on();
+	e->u16 = !is_cube && !e->r8 && !e->bc && (t->format & 0xff000000u) == 0x02000000u && !t->palette && !GFX_TEX_GAMMA(t->format) && u16_on();
 	s->format = e->u16 ? GX2_SURFACE_FORMAT_UNORM_R4_G4_B4_A4 : e->r8 ? GX2_SURFACE_FORMAT_UNORM_R8 : e->bc ? (GX2SurfaceFormat)(GX2_SURFACE_FORMAT_UNORM_BC1 + ((t->format >> 24) - 0x85)) : GX2_SURFACE_FORMAT_UNORM_R8_G8_B8_A8; s->aa = GX2_AA_MODE1X;
-	s->use = GX2_SURFACE_USE_TEXTURE; s->tileMode = e->bc ? bc_tile_mode() : GX2_TILE_MODE_LINEAR_ALIGNED;
-	if (!e->bc && !e->r8 && !e->u16 && rgba_tile_on() && (t->format & 0xff000000u) != 0x90000000u && s->width >= 8 && s->height >= 8) { s->tileMode = GX2_TILE_MODE_TILED_1D_THIN1; e->cpu_tiled = 1; }   /* (NATIV_GX2_RGBA_TILE) */
+	s->use = GX2_SURFACE_USE_TEXTURE; s->tileMode = e->bc ? bc_tile_mode() : (is_cube && s->width >= 8 && s->height >= 8) ? GX2_TILE_MODE_TILED_1D_THIN1 : GX2_TILE_MODE_LINEAR_ALIGNED;
+	if (!is_cube && !e->bc && !e->r8 && !e->u16 && rgba_tile_on() && (t->format & 0xff000000u) != 0x90000000u && s->width >= 8 && s->height >= 8) { s->tileMode = GX2_TILE_MODE_TILED_1D_THIN1; e->cpu_tiled = 1; }   /* (NATIV_GX2_RGBA_TILE) */
 	GX2CalcSurfaceSizeAndAlignment(s);
 	if (evict_ms_on() && pb_base && s->alignment <= (1u << 16) && s->imageSize >= pb_unit) {   /* (NATIV_GX2_EVICT_MS: the pool, room made in it first) */
 		s->image = pb_alloc(s->imageSize);
@@ -797,7 +840,7 @@ static Tex *get_tex_(const GfxTexture *t) {
 		GX2CalcSurfaceSizeAndAlignment(&e->stage);
 		/* (its image is made for each upload and retired after the copy: kept, it doubled every BC texture's memory) */
 	}
-	e->tex.viewNumMips = 1; e->tex.viewNumSlices = 1;
+	e->tex.viewNumMips = 1; e->tex.viewNumSlices = is_cube ? 6 : 1;
 	e->tex.compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_G, GX2_SQ_SEL_B, GX2_SQ_SEL_A);
 	if (e->r8) {
 		static const int k[8][4] = {{-1, 0, 0, 1}, {-1, 0, 0, 0}, {-1, 1, 1, 1}, {-1, -1, -1, -1}, {-1, -1, -1, 0}, {-1, -1, -1, 1}, {0, 0, 0, -1}, {1, 1, 1, -1}};
@@ -817,8 +860,9 @@ static Tex *get_tex_(const GfxTexture *t) {
 	GX2InitTextureRegs(&e->tex);
 	e->data = t->data; e->format = t->format; e->w = t->width; e->h = t->height; e->palette = t->palette;
 	e->checked = frame_no; e->sig = tex_sig(t);
-	{ const uint32_t bpp = (uint32_t)gfx_texture_bpp(t); e->span = bpp && !t->palette && (t->format & 0xff000000u) != 0x90000000u ? bpp * t->width * t->height : 0; }
-	note_once("texture format", t->format & 0xffff0000u, "%#x first at %ux%u, %s, %u mip levels (level 0 only)", t->format, t->width, t->height,
+	{ const uint32_t bpp = (uint32_t)gfx_texture_bpp(t); e->span = !is_cube && bpp && !t->palette && (t->format & 0xff000000u) != 0x90000000u ? bpp * t->width * t->height : 0; }
+	if (is_cube) note_once("cube map texture (6 faces RGBA8)", t->format, "format %#x %ux%u at %#x (pitch %u, imageSize %u)", t->format, t->width, t->height, t->data, s->pitch, s->imageSize);
+	else note_once("texture format", t->format & 0xffff0000u, "%#x first at %ux%u, %s, %u mip levels (level 0 only)", t->format, t->width, t->height,
 	          ((t->u_mode >> 4) & 3) == 0 ? "linear" : ((t->u_mode >> 4) & 3) == 1 ? "swizzled" : "tiled", (unsigned)(t->v_mode >> 4) ? (unsigned)(t->v_mode >> 4) : 1u);
 	tex_upload(e, t); scan_base(e);
 	return e;
@@ -1012,6 +1056,18 @@ static int find_sampler(GX2SamplerVar *v, uint32_t n, int binding) {
 }
 static Shader *get_shader(uint32_t addr, const UsseProgram *p, int is_frag, const UsseVertexLayout *vl, const UsseFragLayout *fl, const UsseDraw *draw, uint32_t cube_mask, const UsseVfLayout *vf, uint32_t vf_hash) {
 	uint32_t hash = usse_program_hash(p);
+	static Shader *sfast[2][64];
+	const uint32_t fslot = ((hash ^ cube_mask * 31u ^ vf_hash * 2654435761u) >> 2) & 63u;
+	Shader *sf = sfast[is_frag][fslot];
+	if (sf && sf->hash == hash && sf->is_frag == is_frag && sf->cube_mask == cube_mask && sf->vf_hash == vf_hash) {
+		int same = 1;
+		for (uint32_t k = 0; k < sf->nread; k++) {
+			const uint32_t i = sf->read_idx[k];
+			const uint8_t u = (uint8_t)(draw->sa_unit[i] ? draw->sa_unit[i] - 1u : draw->sa[i].u);
+			if (sf->unit_of[i] != u) { same = 0; break; }
+		}
+		if (same) return sf;
+	}
 	Shader **slot = &shaders[(hash ^ cube_mask * 31u ^ (uint32_t)is_frag ^ vf_hash * 2654435761u) % SHASH];
 	for (Shader *s = *slot; s; s = s->next) {
 		if (s->hash != hash || s->is_frag != is_frag || s->cube_mask != cube_mask || s->vf_hash != vf_hash) continue;
@@ -1021,7 +1077,7 @@ static Shader *get_shader(uint32_t addr, const UsseProgram *p, int is_frag, cons
 			const uint8_t u = (uint8_t)(draw->sa_unit[i] ? draw->sa_unit[i] - 1u : draw->sa[i].u);
 			if (s->unit_of[i] != u) { same = 0; break; }
 		}
-		if (same) return s;
+		if (same) { sfast[is_frag][fslot] = s; return s; }
 	}
 	uint32_t sa_units[256];
 	for (int i = 0; i < 256; i++) sa_units[i] = draw->sa_unit[i] ? draw->sa_unit[i] - 1u : draw->sa[i].u;
@@ -1296,6 +1352,10 @@ static void win_copy_src(GX2Texture *t, uint32_t w0, const uint32_t *gsrc, uint3
 		 * words as they are, each pair exchanged */
 		uint32_t *dst = img + w0; const uint32_t *src = gsrc;
 		uint32_t i = 0;
+		for (; i + 3 < n; i += 4) {
+			const uint32_t a = src[i], b = src[i + 1], c = src[i + 2], d = src[i + 3];
+			dst[i] = b; dst[i + 1] = a; dst[i + 2] = d; dst[i + 3] = c;
+		}
 		for (; i + 1 < n; i += 2) { dst[i] = src[i + 1]; dst[i + 1] = src[i]; }
 		if (i < n) { uint32_t v; memcpy(&v, src + i, 4); dst[i + 1] = v; dst[i] = 0; }
 		return;
@@ -1312,10 +1372,15 @@ static const uint8_t gx2_factor[10] = { GX2_BLEND_MODE_ZERO, GX2_BLEND_MODE_ONE,
 	GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_MODE_DST_COLOR, GX2_BLEND_MODE_INV_DST_COLOR, GX2_BLEND_MODE_DST_ALPHA, GX2_BLEND_MODE_INV_DST_ALPHA };
 static const uint8_t gx2_combine[6] = { GX2_BLEND_COMBINE_MODE_ADD, GX2_BLEND_COMBINE_MODE_ADD, GX2_BLEND_COMBINE_MODE_SUB, GX2_BLEND_COMBINE_MODE_REV_SUB, GX2_BLEND_COMBINE_MODE_MIN, GX2_BLEND_COMBINE_MODE_MAX };
 static void sampler_for(const GfxTexture *t, GX2Sampler *s) {
+	if (!t) { GX2InitSampler(s, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_POINT); return; }
+	static struct { uint32_t key; uint8_t valid; GX2Sampler s; } scache[64];
+	const uint32_t key = ((uint32_t)(t->u_mode & 0xffu) << 16) | ((uint32_t)(t->v_mode & 0xffu) << 8) | ((uint32_t)(t->mag_filter ? 1u : 0u) << 1) | (uint32_t)(t->min_filter ? 1u : 0u);
+	const uint32_t slot = (key * 2654435761u) >> 26;
+	if (scache[slot].valid && scache[slot].key == key) { *s = scache[slot].s; return; }
 	GX2InitSampler(s, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_POINT);
-	if (!t) return;
 	GX2InitSamplerClamping(s, clamp_mode(t->u_mode), clamp_mode(t->v_mode), GX2_TEX_CLAMP_MODE_CLAMP);
 	GX2InitSamplerXYFilter(s, t->mag_filter ? GX2_TEX_XY_FILTER_MODE_LINEAR : GX2_TEX_XY_FILTER_MODE_POINT, t->min_filter ? GX2_TEX_XY_FILTER_MODE_LINEAR : GX2_TEX_XY_FILTER_MODE_POINT, GX2_TEX_ANISO_RATIO_NONE);
+	scache[slot].key = key; scache[slot].s = *s; scache[slot].valid = 1;
 }
 
 static int dbg_invbatch = 1;   /* (L+R+ZL) the arena's GPU caches invalidated once for every command run, not before every draw: each
@@ -1409,12 +1474,12 @@ static GX2Texture *bind_tex(const GfxTexture *t, Tex **e, uint32_t *gamma) {   /
  * a signature of the game's bytes (64 samples an attribute, first and last vertex among them): changed, the records are packed
  * into a new buffer -- the old one may still be read by a draw the GPU hasn't run, so it goes only VC_AGE frames later.
  * NATIV_GX2_VCACHE=0: off; NATIV_GX2_VCACHE_MB: its budget (default 48) */
-#define VC_N 4096
+#define VC_N 8192
 #define VC_MIN 32   /* (gameplay: hundreds of small draws a frame -- 256 left ~90,000 vertices a frame packed anew on the console) */
 #define VC_AGE 6
 typedef struct { uint64_t key; uint32_t sig, bytes, used; void *buf; uint32_t repacked; uint8_t dyn; } VEntry;   /* dyn: repacked two frames in a row -- packed into the arena instead from then on */
 static VEntry vc[VC_N];
-#define IC_N 4096   /* (the index cache's: below, at ic_key) */
+#define IC_N 8192   /* (the index cache's: below, at ic_key) */
 #define IC_MIN 24
 typedef struct { uint64_t key; uint32_t sig, bytes, used, lo, hi; void *buf; } IEntry;
 static IEntry ic[IC_N];
@@ -1422,8 +1487,8 @@ static struct { void *buf; uint32_t bytes, frame; } vc_dead[1024]; static int vc
 /* the caches' entries found by key through a hash of their own (open addressing: 0 empty, -1 a removed one, else the slot + 1) and
  * free slots kept on a stack -- every draw scanning both 1024-entry arrays was ~30-45 ms a frame of the console's gameplay (900
  * draws a frame, 2026-11-30) */
-#define KM_N 16384
-typedef struct { int16_t m[KM_N]; int tomb; int16_t freev[4096]; int nfree, init; } KMap;
+#define KM_N 32768
+typedef struct { int16_t m[KM_N]; int tomb; int16_t freev[8192]; int nfree, init; } KMap;
 static KMap vmap, imap;
 static uint32_t km_h(uint64_t k) { k ^= k >> 29; k *= 0xbf58476d1ce4e5b9ull; k ^= k >> 32; return (uint32_t)k & (KM_N - 1); }
 #define KM_FUNCS(NAME, ARR, NMAX) \
@@ -1451,6 +1516,8 @@ static int vc_state = -1;   /* (L+R+left switches it) */
 static int dbg_sync;   /* NATIV_GX2_SYNC=0..3 sets it from the start (2026-12-02: freezes of the whole console, the GPU the first suspect); (L+R+plus) 0: as usual; 1: GX2DrawDone after every draw; 2: each draw's whole data flushed from the CPU's cache; 3: every GPU cache invalidated over all memory before every draw */
 static int vc_on(void) { if (vc_state < 0) { const char *e = getenv("NATIV_GX2_VCACHE"); vc_state = !(e && *e == '0'); } return vc_state; }
 static uint32_t vc_budget(void) { static uint32_t v; if (!v) { const char *e = getenv("NATIV_GX2_VCACHE_MB"); v = (e && atoi(e) > 0 ? (uint32_t)atoi(e) : 24u) << 20; } return v; }   /* (24 MB: at 48 the console's gameplay left the host's heap a 512 KB block, 2026-11-30) */
+static uint32_t vc_eff;   /* effective budget after any low-memory shrink; checked before fresh allocs so cache never overshoots */
+static int vc_full;       /* set when a new vertex cache entry was rejected because vc_bytes + vbytes > vc_eff */
 static void vc_retire(void *buf, uint32_t bytes) {   /* (freed VC_AGE frames on: a queued draw may still read it) */
 	if (vc_ndead == 1024) { MEMFreeToDefaultHeap(vc_dead[0].buf); vc_bytes -= vc_dead[0].bytes; memmove(vc_dead, vc_dead + 1, sizeof vc_dead[0] * 1023); vc_ndead--; }
 	vc_dead[vc_ndead].buf = buf; vc_dead[vc_ndead].bytes = bytes; vc_dead[vc_ndead].frame = frame_no; vc_ndead++;
@@ -1465,7 +1532,7 @@ static void vc_sweep(void) {   /* (each present) the retired buffers old enough,
 	/* the heap's headroom, every 15 frames: the vertex/index caches give way when a 16 MB block can't be had any more -- CafeGLSL
 	 * compiling a shader mid-game and new textures need room, and the console crashed at a 2 MB largest block (2026-11-30). The
 	 * budget shrinks 4 MB at a time (to 6 MB at least) and stays shrunk */
-	static uint32_t eff; if (!eff) eff = vc_budget();
+	if (!vc_eff) vc_eff = vc_budget();
 	/* (2026-12-01) and the textures before the heap runs short, not after: every 15 frames those unused for 30 s go; with no 32 MB
 	 * block, those unused for 2 s. Only at 16 MB (as before) the textures piled up level after level -- 55 to ~500, the largest
 	 * block 64 -> 8 MB -- and after 12 minutes of play the console hung */
@@ -1481,12 +1548,12 @@ static void vc_sweep(void) {   /* (each present) the retired buffers old enough,
 		void *t = MEMAllocFromDefaultHeapEx(lo_mb << 20, 64);
 		if (t) MEMFreeToDefaultHeap(t);
 		else { const uint32_t nf = tex_evict(15); if (nf) fprintf(stderr, "gx2: memory low (no %u MB block): %u textures unused for 0.5 s freed\n", lo_mb, nf); }
-		if (!t && eff > (6u << 20)) {
-			const uint32_t was = eff; eff = (vc_bytes > (4u << 20) ? vc_bytes - (4u << 20) : 0); if (eff > was - (4u << 20)) eff = was - (4u << 20); if (eff < (6u << 20)) eff = 6u << 20;
-			fprintf(stderr, "gx2: memory low (no 16 MB block): vertex/index caches %u MB, budget %u -> %u MB\n", vc_bytes >> 20, was >> 20, eff >> 20);
+		if (!t && vc_eff > (6u << 20)) {
+			const uint32_t was = vc_eff; vc_eff = (vc_bytes > (4u << 20) ? vc_bytes - (4u << 20) : 0); if (vc_eff > was - (4u << 20)) vc_eff = was - (4u << 20); if (vc_eff < (6u << 20)) vc_eff = 6u << 20;
+			fprintf(stderr, "gx2: memory low (no 16 MB block): vertex/index caches %u MB, budget %u -> %u MB\n", vc_bytes >> 20, was >> 20, vc_eff >> 20);
 		}
 	}
-	while (vc_bytes > eff) {
+	while (vc_bytes > vc_eff) {
 		int lru = -1;
 		for (int i = 0; i < VC_N; i++) if (vc[i].buf && frame_no - vc[i].used >= VC_AGE && (lru < 0 || vc[i].used < vc[lru].used)) lru = i;
 		int ilru = -1;
@@ -1494,6 +1561,23 @@ static void vc_sweep(void) {   /* (each present) the retired buffers old enough,
 		if (lru < 0 && ilru < 0) break;
 		if (ilru >= 0 && (lru < 0 || ic[ilru].used < vc[lru].used)) { MEMFreeToDefaultHeap(ic[ilru].buf); vc_bytes -= ic[ilru].bytes; icm_drop(ilru); memset(&ic[ilru], 0, sizeof ic[ilru]); continue; }
 		if (!vc[lru].dyn) MEMFreeToDefaultHeap(vc[lru].buf); vc_bytes -= vc[lru].bytes; vcm_drop(lru); memset(&vc[lru], 0, sizeof vc[lru]);
+	}
+	/* when a new mesh was rejected at the byte cap, evict stale entries from previous rooms so live meshes can enter */
+	if (vc_full) {
+		vc_full = 0;
+		uint32_t freed = 0, nvd_b = 0, nid_b = 0;
+		const uint32_t target = vc_eff / 4;
+		for (uint32_t age = 60; freed < target && age >= 15; age = age > 15 ? 15 : 0) {
+			for (int i = 0; i < VC_N && freed < target; i++) if (vc[i].buf && frame_no - vc[i].used >= age) {
+				if (!vc[i].dyn) MEMFreeToDefaultHeap(vc[i].buf);
+				vc_bytes -= vc[i].bytes; freed += vc[i].bytes; vcm_drop(i); memset(&vc[i], 0, sizeof vc[i]); nvd_b++;
+			}
+			for (int i = 0; i < IC_N && freed < target; i++) if (ic[i].buf && frame_no - ic[i].used >= age) {
+				MEMFreeToDefaultHeap(ic[i].buf);
+				vc_bytes -= ic[i].bytes; freed += ic[i].bytes; icm_drop(i); memset(&ic[i], 0, sizeof ic[i]); nid_b++;
+			}
+		}
+		if (nvd_b || nid_b) { static int said; if (said++ < 100) fprintf(stderr, "gx2: cache budget full (frame %u): %u vertex and %u index stale entries dropped (%u KB freed), %u MB held\n", frame_no, nvd_b, nid_b, freed >> 10, vc_bytes >> 20); }
 	}
 	/* (2026-12-07) and by slots: small entries filled all of them before the bytes reached the budget, so nothing was ever
 	 * dropped and no new mesh got in -- GoW II after a few minutes, a fight: 143,000 vertices packed anew every frame (55 ms).
@@ -1578,11 +1662,11 @@ static void sec_run(const UsseProgram *p, UsseDraw *d, UsseInst *scratch) {
 }
 static void sec_run_inner(const UsseProgram *p, UsseDraw *d, UsseInst *scratch) {
 	static int on = -1; if (on < 0) { const char *e = getenv("NATIV_GX2_SECCACHE"); on = e && atoi(e) != 0;   /* (off by default: GoW II hit 1.7 of 142 a frame -- each draw its own matrices) */ if (on) sec_cache = (SecEntry *)calloc(SEC_N, sizeof(SecEntry)); if (!sec_cache) on = 0; }
-	if (!on || usse_secondary_reads_memory(p)) { memset(scratch, 0, sizeof *scratch); usse_run_secondary(p, scratch, d); sec_runs++; return; }
+	if (!on || usse_secondary_reads_memory(p)) { memset(scratch->r, 0, sizeof scratch->r); memset(scratch->i, 0, sizeof scratch->i); scratch->p[0] = scratch->p[1] = scratch->p[2] = scratch->p[3] = 0; scratch->idx[0] = scratch->idx[1] = 0; usse_run_secondary(p, scratch, d); sec_runs++; return; }
 	const uint32_t h = sec_hash(d);
 	SecEntry *e = &sec_cache[(h ^ (uint32_t)(uintptr_t)p * 2654435761u) % SEC_N];
 	if (e->p == p && e->h == h) { *d = e->out; sec_hits++; return; }
-	memset(scratch, 0, sizeof *scratch); usse_run_secondary(p, scratch, d); sec_runs++;
+	memset(scratch->r, 0, sizeof scratch->r); memset(scratch->i, 0, sizeof scratch->i); scratch->p[0] = scratch->p[1] = scratch->p[2] = scratch->p[3] = 0; scratch->idx[0] = scratch->idx[1] = 0; usse_run_secondary(p, scratch, d); sec_runs++;
 	e->p = p; e->h = h; e->out = *d;
 }
 /* L+R+X (dbg_keys): draws of NATIV_GX2_SKIPK's programs left out, one at a time and then all (default: GoW II's sky bloom --
@@ -1618,21 +1702,18 @@ static int vfetch_on(void) {
 static uint32_t vf_hash32(const void *p, size_t n) { const uint8_t *b = (const uint8_t *)p; uint32_t h = 2166136261u; for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 16777619u; } return h; }
 /* the packer's plan as the translator's layout (gfx_gpu.c vf_plan's): its hash | 1, 0 when the draw keeps the records */
 uint32_t vf_why[8];   /* (NATIV_PROF) why draws kept the records: 0 not triangles, 1 packer slow, 2 streams/plan, 3 shader, 4 range */
-static uint32_t vf_layout(const GfxDraw *d, const UsseProgram *vp, const UsseVertexLayout *vl, int npa, UsseVfLayout *vf) {
+static uint32_t vf_layout(const GfxDraw *d, const UsseProgram *vp, const UsseVertexLayout *vl, int npa, const GfxVertexPacker *pk, UsseVfLayout *vf) {
 	if (gfx_prim_kind(d->prim) != GFX_PRIM_TRIANGLES) { vf_why[0]++; return 0; }
 	/* (not a program reading bones through LDST windows: their texture and the streams' together left CafeGLSL's R600 backend
 	 * without registers -- and a skinned mesh's vertices don't change, the vertex cache keeps them) */
 	if (usse_primary_reads_memory(vp)) { vf_why[5]++; return 0; }
 	STAGE("draw: vertex cache");
-	GfxVertexPacker pk; gfx_vertex_packer_init(&pk, d, vl, npa);
-	if (pk.slow) { vf_why[1]++; return 0; }
-	memset(vf, 0, sizeof *vf);
+	if (pk->slow) { vf_why[1]++; return 0; }
 	int j = 0, nst = 0, seen[16] = {0};
-	for (int i = 0; i < d->nattr && j < pk.n; i++) {
+	for (int i = 0; i < d->nattr && j < pk->n; i++) {
 		const GfxAttr *a = &d->attr[i];
-		if (!usse_find_attr(vl, a->reg)) continue;
-		const GfxPackAttr *q = &pk.a[j];
-		if (a->stream >= 16 || q->base != d->stream[a->stream] + a->offset || q->stride != d->stride[a->stream]) return 0;
+		const GfxPackAttr *q = &pk->a[j];
+		if (a->stream >= 16 || q->base != d->stream[a->stream] + a->offset || q->stride != d->stride[a->stream]) continue;
 		if (!seen[a->stream]) { seen[a->stream] = 1; if (++nst > USSE_VF_TEX) { vf_why[2]++; return 0; } }
 		/* (a stride not a multiple of 4 -- the byte-addressed fetch -- or a half widened to a float -- findMSB: the three programs
 		 * with either, in GoW II's menu, CafeGLSL's R600 backend refused) */
@@ -1640,9 +1721,12 @@ static uint32_t vf_layout(const GfxDraw *d, const UsseProgram *vp, const UsseVer
 		vf->a[j] = (UsseVfAttr){ a->stream, a->offset, d->stride[a->stream], q->reg, q->fmt, q->comps, q->kind, q->dcomps, q->rawlen };
 		j++;
 	}
-	if (j != pk.n || !j) { vf_why[2]++; return 0; }
-	vf->n = pk.n; vf->npa = npa; vf->index_reg = pk.index_reg; vf->instance_reg = pk.instance_reg;
-	return vf_hash32(vf, sizeof *vf) | 1u;
+	if (j != pk->n || !j) { vf_why[2]++; return 0; }
+	vf->n = pk->n; vf->npa = npa; vf->index_reg = pk->index_reg; vf->instance_reg = pk->instance_reg;
+	uint32_t h = vf_hash32(vf->a, (size_t)pk->n * sizeof(UsseVfAttr));
+	const int hdr[4] = { pk->n, npa, pk->index_reg, pk->instance_reg };
+	h = (h ^ vf_hash32(hdr, sizeof hdr)) | 1u;
+	return h;
 }
 typedef struct { int n; uint32_t base[USSE_VF_TEX], src[USSE_VF_TEX], bytes[USSE_VF_TEX], rows[USSE_VF_TEX], width[USSE_VF_TEX], tex_bytes[USSE_VF_TEX], woff[16]; } VstPlan;
 static void vst_texture(GX2Texture *t, uint32_t width, uint32_t rows, void *image);
@@ -1721,16 +1805,6 @@ static void w_draw(const GfxDraw *d) {
 	uint32_t cube = 0, vcube = 0;
 	for (int i = 0; i < 16; i++) { if (d->tex[i].data && ((d->tex[i].u_mode >> 4) & 3) == 3) cube |= 1u << i; if (d->vtex[i].data && ((d->vtex[i].u_mode >> 4) & 3) == 3) vcube |= 1u << i; }
 	t1 = tnow(); pg.setup += t1 - t0; t0 = t1;
-	STAGE("draw: shaders");
-	/* the GPU-side vertex fetch (vfetch_on): the plan, so the vertex shader asked for is its variant */
-	static UsseVfLayout vfl; const uint32_t vfh = vfetch_on() ? vf_layout(d, vp, vl, usse_program_pa_words(vp), &vfl) : 0;
-	Shader *vs = get_shader(d->vprog, vp, 0, vl, 0, &vdraw, vcube, vfh ? &vfl : 0, vfh);
-	if (vfh && !vs->ok) { vf_why[3]++; vs = get_shader(d->vprog, vp, 0, vl, 0, &vdraw, vcube, 0, 0); }   /* (that variant failed: the records, as before) */
-	Shader *fs = get_shader(d->fprog, fp, 1, vl, fl, &fdraw, cube, 0, 0);
-	t1 = tnow(); pg.shader += t1 - t0; t0 = t1;
-	if (!vs->ok || !fs->ok) { n_skipped++; pg.skip[SKIP_SHADER]++; note_once("draw with a failed shader (left out)", vs->ok ? d->fprog : d->vprog, "vertex %#x %s, fragment %#x %s", d->vprog, vs->ok ? "ok" : "FAILED", d->fprog, fs->ok ? "ok" : "FAILED"); return; }
-	if (fs->nldst) { n_skipped++; pg.skip[SKIP_FLDST]++; note_once("fragment program reading a render target by LDST (not supported: left out)", d->fprog, "fragment %#x", d->fprog); return; }
-
 	/* the vertex records of the index range, and the triangles' indices rebased to it */
 	const uint32_t ntri = gfx_prim_tris(d->prim, d->count), nidx = 3 * ntri;
 	if (!ntri) return;
@@ -1758,21 +1832,30 @@ static void w_draw(const GfxDraw *d) {
 		} else if (free_i >= 0) imap.freev[imap.nfree++] = (int16_t)free_i;   /* (no memory: the slot back) */
 	}
 	{ const uint64_t tx = tnow(); pg.ix_ic += tx - t0; }
-	VstPlan vst; vst.n = 0;
-	/* (2026-12-07) small meshes keep the records: with the GPU's fetch GoW II drew half the screen black (a full-screen quad's
-	 * triangle) over its menu and levels, and the vertices worth moving off the CPU are the big meshes' anyway */
+	STAGE("draw: shaders");
+	/* (2026-12-07) small meshes keep the records: check range BEFORE vf_layout()/get_shader(vfh) so small draws never pay the double lookup */
 	static int vf_min = -1; if (vf_min < 0) { const char *e = getenv("NATIV_GX2_VF_MIN"); vf_min = e && *e ? atoi(e) : 64; }
-	if (vs->vf_hash && (hi - lo + 1 < (uint32_t)vf_min || !vst_plan(d, &vfl, lo, hi, &vst)) && (vf_why[4]++, 1)) {   /* (or a range the textures can't cover: the records) */
-		vs = get_shader(d->vprog, vp, 0, vl, 0, &vdraw, vcube, 0, 0);
-		if (!vs->ok) { n_skipped++; pg.skip[SKIP_SHADER]++; return; }
+	const uint32_t npa = (uint32_t)usse_program_pa_words(vp);
+	GfxVertexPacker pk; gfx_vertex_packer_init(&pk, d, vl, (int)npa);
+	VstPlan vst; vst.n = 0;
+	static UsseVfLayout vfl; uint32_t vfh = 0;
+	const int vf_range_ok = (hi - lo + 1) >= (uint32_t)vf_min;
+	if (vfetch_on()) {
+		if (!vf_range_ok) vf_why[4]++;
+		else { vfh = vf_layout(d, vp, vl, (int)npa, &pk, &vfl); if (vfh && !vst_plan(d, &vfl, lo, hi, &vst)) { vf_why[4]++; vfh = 0; } }
 	}
-	const uint32_t nv = hi - lo + 1, npa = (uint32_t)usse_program_pa_words(vp), stride = 4u * (uint32_t)vs->nain * 4u;
+	Shader *vs = get_shader(d->vprog, vp, 0, vl, 0, &vdraw, vcube, vfh ? &vfl : 0, vfh);
+	if (vfh && !vs->ok) { vf_why[3]++; vs = get_shader(d->vprog, vp, 0, vl, 0, &vdraw, vcube, 0, 0); }   /* (that variant failed: the records, as before) */
+	Shader *fs = get_shader(d->fprog, fp, 1, vl, fl, &fdraw, cube, 0, 0);
+	t1 = tnow(); pg.shader += t1 - t0; t0 = t1;
+	if (!vs->ok || !fs->ok) { n_skipped++; pg.skip[SKIP_SHADER]++; note_once("draw with a failed shader (left out)", vs->ok ? d->fprog : d->vprog, "vertex %#x %s, fragment %#x %s", d->vprog, vs->ok ? "ok" : "FAILED", d->fprog, fs->ok ? "ok" : "FAILED"); return; }
+	if (fs->nldst) { n_skipped++; pg.skip[SKIP_FLDST]++; note_once("fragment program reading a render target by LDST (not supported: left out)", d->fprog, "fragment %#x", d->fprog); return; }
+	const uint32_t nv = hi - lo + 1, stride = 4u * (uint32_t)vs->nain * 4u;
 	if (nv > 1u << 20) { n_skipped++; pg.skip[SKIP_BIG]++; return; }
 	const uint32_t vbytes = nv * stride, ub = (uint32_t)sizeof(UsseDrawUniforms), ub_al = (ub + 255) & ~255u;
 	const GX2Texture *wt = vs->nldst ? win_template() : 0;
 	const uint32_t wbytes = wt ? (wt->surface.imageSize + wt->surface.alignment + 255) & ~255u : 0;   /* (room to align the image) */
 	/* the records kept from an earlier frame (vertex cache), or to be packed into one of its buffers, or into the arena */
-	GfxVertexPacker pk; gfx_vertex_packer_init(&pk, d, vl, (int)npa);
 	VEntry *ve = 0; int vfill = 0;
 	if (vc_on() && nv >= VC_MIN && !pk.slow && !vs->cpu_pos && !vs->vf_hash) {
 		const uint64_t key = vc_key(&pk, d->vprog, lo, nv, stride);
@@ -1784,14 +1867,18 @@ static void w_draw(const GfxDraw *d) {
 			if (ve && ve->sig == sig && ve->bytes == vbytes) { vc_hits++; ve->used = frame_no; }
 			else if (ve && ve->repacked + 1u >= frame_no && ve->repacked) { ve->dyn = 1; ve->used = frame_no; vc_retire(ve->buf, ve->bytes); ve->buf = (void *)1; ve->bytes = 0; ve = 0; }   /* (buf 1: kept as a marker, nothing to free) */
 			else {
-				void *nb = MEMAllocFromDefaultHeapEx(vbytes, 256);
-				if (!nb) ve = 0;
+				if (!vc_eff) vc_eff = vc_budget();
+				if (!ve && vc_bytes + vbytes > vc_eff) { vc_full = 1; ve = 0; }
 				else {
-					int fresh = 0;
-					if (ve) { vc_retire(ve->buf, ve->bytes); vc_repacks++; ve->repacked = frame_no; }
-					else if ((free_i = vcm_alloc()) >= 0) { ve = &vc[free_i]; fresh = 1; }
-					if (!ve) { MEMFreeToDefaultHeap(nb); }
-					else { if (fresh) { ve->repacked = 0; ve->dyn = 0; } ve->key = key; ve->sig = sig; ve->bytes = vbytes; ve->buf = nb; ve->used = frame_no; vc_bytes += vbytes; vfill = 1; vc_misses++; if (fresh) vcm_put(key, free_i); }
+					void *nb = MEMAllocFromDefaultHeapEx(vbytes, 256);
+					if (!nb) ve = 0;
+					else {
+						int fresh = 0;
+						if (ve) { vc_retire(ve->buf, ve->bytes); vc_repacks++; ve->repacked = frame_no; }
+						else if ((free_i = vcm_alloc()) >= 0) { ve = &vc[free_i]; fresh = 1; }
+						if (!ve) { MEMFreeToDefaultHeap(nb); }
+						else { if (fresh) { ve->repacked = 0; ve->dyn = 0; } ve->key = key; ve->sig = sig; ve->bytes = vbytes; ve->buf = nb; ve->used = frame_no; vc_bytes += vbytes; vfill = 1; vc_misses++; if (fresh) vcm_put(key, free_i); }
+					}
 				}
 			}
 		}
@@ -1852,7 +1939,7 @@ static void w_draw(const GfxDraw *d) {
 			}
 		} else if (!ve || vfill) {
 			gfx_vertex_pack_range(&pk, lo, nv, out, wps, !ve);
-			if (ve) DCFlushRange(out, vbytes);
+			if (ve) GX2_DC_STORE(out, vbytes);
 			pg.verts += nv;
 		}
 		static int cpu_from = -1; if (cpu_from < 0) { const char *e = getenv("NATIV_GX2_VPOS_FROM"); cpu_from = e ? atoi(e) : 0; }   /* (from that frame on: the interpreter is slow) */
@@ -1868,7 +1955,7 @@ static void w_draw(const GfxDraw *d) {
 		if (!ie || ifill) {
 			uint32_t *ip = (uint32_t *)r->ibuf, pos[3];
 			for (uint32_t t = 0; t < ntri; t++) { gfx_prim_tri(d->prim, t, pos); for (int k = 0; k < 3; k++) *ip++ = index_at(d, pos[k]) - lo; }
-			if (ie) DCFlushRange(r->ibuf, ibytes);
+			if (ie) GX2_DC_STORE(r->ibuf, ibytes);
 		}
 	}
 	t1 = tnow(); pg.pack += t1 - t0; t0 = t1; pg.tris += ntri;
@@ -1907,8 +1994,16 @@ static void w_draw(const GfxDraw *d) {
 	{	uint32_t *va = (uint32_t *)r->vub, *fa = (uint32_t *)r->fub;
 		#define UB_U(dst, fld, val) ((dst)[offsetof(UsseDrawUniforms, fld) / 4] = bswap((uint32_t)(val)))
 		#define UB_F(dst, fld, val) do { uint32_t _u; float _f = (val); memcpy(&_u, &_f, 4); (dst)[offsetof(UsseDrawUniforms, fld) / 4] = bswap(_u); } while (0)
-		for (uint32_t i = 0; i < 256; i++) va[i] = bswap(vdraw.sa[i].u);
-		for (uint32_t i = 0; i < 256; i++) fa[i] = bswap(fdraw.sa[i].u);
+		for (uint32_t i = 0; i < 256; i += 2) {
+			uint32_t a = vdraw.sa[i].u, b = vdraw.sa[i + 1].u;
+			if (a) va[i] = bswap(a);
+			if (b) va[i + 1] = bswap(b);
+		}
+		for (uint32_t i = 0; i < 256; i += 2) {
+			uint32_t a = fdraw.sa[i].u, b = fdraw.sa[i + 1].u;
+			if (a) fa[i] = bswap(a);
+			if (b) fa[i + 1] = bswap(b);
+		}
 		const int vz = d->viewport_set && !d->viewport_disabled;
 		const float vz0 = vz ? d->vp_zoff : 0.0f, vz1 = vz ? d->vp_zscale : 1.0f;
 		UB_F(va, viewport_z[0], vz0); UB_F(fa, viewport_z[0], vz0);
@@ -2046,8 +2141,8 @@ static void w_draw(const GfxDraw *d) {
 	if (dbg_sync == 2) { DCFlushRange(r->data, r->data_size); if (r->wub) DCFlushRange(r->wub, r->wtex.surface.imageSize); }
 	else if (r->wub) {   /* single flush from r->data through used window bytes; push() issues the sync fence */
 		const uint32_t flen = (uint32_t)((uint8_t *)r->wub - (uint8_t *)r->data) + (r->wused ? r->wused : 16u);
-		DCFlushRangeNoSync(r->data, flen);
-	} else DCFlushRangeNoSync(r->data, r->data_size);
+		GX2_DC_STORE_NOSYNC(r->data, flen);
+	} else GX2_DC_STORE_NOSYNC(r->data, r->data_size);
 	n_draws++; pg.draws++; f_out++; f_tris += ntri; if (vs->nldst) { f_skin++; f_skinv += nv; }
 	if (f_scenes && f_scenes <= 12) { f_sc[f_scenes - 1][1]++; if (vs->nldst) f_sc[f_scenes - 1][2] += nv; }
 	STAGE("draw: queue");
@@ -2696,8 +2791,8 @@ int gx2_backend_step(int ms) {
 				GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, a->t->tex.surface.image, a->t->tex.surface.imageSize);
 				GX2SetContextState(ctx);
 				GX2SetColorBuffer(&a->cb, GX2_RENDER_TARGET_0);
-				GX2SetViewport(0, 0, (float)a->t->w, (float)a->t->h, 0.0f, 1.0f);
-				GX2SetScissor(0, 0, a->t->w, a->t->h);
+				GX2SetViewport(0, 0, (float)a->cb.surface.width, (float)a->cb.surface.height, 0.0f, 1.0f);
+				GX2SetScissor(0, 0, a->cb.surface.width, a->cb.surface.height);
 				GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
 				GX2SetColorControl(GX2_LOGIC_OP_COPY, 0, FALSE, TRUE);
 				GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);

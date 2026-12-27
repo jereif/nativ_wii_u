@@ -572,7 +572,8 @@ static void spawn(Thread *t, Cpu *n) {
 		extern int wiiu_thread_start_p(void *(*fn)(void *), void *arg, size_t stack, uint32_t mask, int prio);
 		const uint32_t other = wiiu_core_mask("NATIV_CORE_OTHER", 6u);
 		uint32_t m = (t->affinity >> 16) & 7;
-		if (m == 1u) m = 2u;
+		if (m == 1u) m = wiiu_core_mask("NATIV_CORE_VITA0", 2u);
+		else if (m == 2u) m = wiiu_core_mask("NATIV_CORE_VITA1", 2u);
 		else if (m == 4u) m = wiiu_core_mask("NATIV_CORE_VITA2", 2u);   /* (2026-12-01: GoW's sound mixer, NGS, on core 1) */
 		m = m && m != 7u ? m : other;
 		/* CafeOS priorities (lower = higher): audio/display (Vita prio < 120) at 11 so audio never starves behind Render on Core 1;
@@ -580,6 +581,9 @@ static void spawn(Thread *t, Cpu *n) {
 		 * background/particle/stream/IO threads at 18 so they never preempt audio, GX2 main (16), or Render (16). */
 		int cprio = t->prio < 120 ? 11 : 18;
 		if (!strcmp(t->name, "Render")) { cprio = 16; m = wiiu_core_mask("NATIV_CORE_RENDER", 7u); }
+		if (getenv("NATIV_CORE_BPE") && !strcmp(t->name, "BPE Render Thread")) { cprio = 16; m = wiiu_core_mask("NATIV_CORE_BPE", m); }
+		if (getenv("NATIV_CORE_AUDIO") && !strcmp(t->name, "Audio Update Thread")) { m = wiiu_core_mask("NATIV_CORE_AUDIO", m); }
+		if (getenv("NATIV_CORE_PARTICLE") && !strcmp(t->name, "Particle Thread")) { cprio = 16; m = wiiu_core_mask("NATIV_CORE_PARTICLE", m); }
 		size_t ss = 0; pthread_attr_getstacksize(&at, &ss);
 		fprintf(stderr, "wiiu: thread '%s' priority %d (CafeOS %d), Vita affinity %#x -> Wii U cores mask %u\n", t->name, t->prio, cprio, (unsigned)t->affinity, (unsigned)m);
 		wiiu_thread_start_p(thread_main, t, ss, m, cprio);

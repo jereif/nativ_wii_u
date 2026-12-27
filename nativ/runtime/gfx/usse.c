@@ -2034,7 +2034,8 @@ const UsseProgram *usse_get(uint32_t prog_addr) {
 	int h = (int)((prog_addr >> 4) % PROG_HASH_N);
 	UsseProgram *e = 0;
 	for (UsseProgram *p = prog_table[h]; p; p = p->next) if (p->addr == prog_addr) { e = p; break; }
-	if (e && e->checked == usse_epoch && e->quick == prog_quick(prog_addr)) return e;
+	static int frame_fast = -1; if (frame_fast < 0) { const char *fe = getenv("NATIV_USSE_FRAME_FAST"); frame_fast = fe && *fe == '1'; }
+	if (e && e->checked == usse_epoch && (frame_fast || e->quick == prog_quick(prog_addr))) return e;
 	uint32_t size, hash = prog_content_hash(prog_addr, &size);
 	int hc = (int)(hash % PROG_HASH_N);
 	if (e && e->hash == hash && e->size == size) { e->checked = usse_epoch; e->quick = prog_quick(prog_addr); return e; }
@@ -2108,7 +2109,8 @@ static void literals_load(const UsseProgram *p, UsseDraw *d) {
 }
 void usse_setup_registers(const UsseProgram *p, UsseDraw *d, uint32_t def_uniform_buf, const uint32_t ubuf[14]) {
 	uint32_t prog = p->addr;
-	memset(d->sa, 0, sizeof d->sa); memset(d->sa_unit, 0, sizeof d->sa_unit);
+	memset(d->sa, 0, sizeof d->sa);
+	if (p->ndep_c != 0) memset(d->sa_unit, 0, sizeof d->sa_unit);
 	for (uint32_t cm = p->cont_mask; cm; cm &= cm - 1u) {
 		const int c = __builtin_ctz(cm);
 		const int base_sa = p->cont_base[c], size_f32 = p->cont_size[c];

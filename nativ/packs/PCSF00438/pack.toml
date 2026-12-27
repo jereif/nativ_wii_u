@@ -21,7 +21,7 @@ DATA_SKIP = "gow1.self exec/gow1_psp2_ exec/_movies/PSP2/gow1/"
 CONVERTER = "tested"
 VARIANT = "abi"                                # recomp_wiiu_abi
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
-BUILD_ENV = "NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 NATIV_HOT_O3=game_part5,game_part6,mod_libgxm_es4_part0,mod_libgxm_es4_part1"
+BUILD_ENV = "NATIV_GAME_OPT=-O3 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
 # RECOMP_CLOCK=fixed + RECOMP_CLOCK_IDLE=1 + NATIV_FRAME_PACE=0: the game's time 1/30 s a frame -- GoW II's cave wall (the blade
 # dig) fails with the longer frames of the console's ~21 fps (2026-12-04: the frame replayed on an ARM emulator matched the
 # console byte for byte; only dt differed). NATIV_GX2_WIN_KB=1: smaller LDST window copies (README)
@@ -30,4 +30,8 @@ BUILD_ENV = "NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 
 # records, NATIV_GX2_VF_MIN -- checked on the console 2026-12-07)
 # NATIV_CORE_OTHER=012 (core numbers): the game's secondary threads on core 0 too, below its main thread -- in fights the
 # main thread waited 12-20 ms a frame for the Particle Thread, kept to cores 1+2 behind the drawing and the sound (2026-12-08)
-RUN_ENV = "RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=1 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=1 NATIV_GX2_SCALE=720:576 NATIV_GX2_VFETCH=1 NATIV_CORE_OTHER=012"
+# NATIV_GX2_VCACHE_MB=48 NATIV_GX2_VC_SAMPLES=4: keeps vertex cache at 100% hit (1.4 ms, 32-36 MB held, 32+ MB free in heap)
+# NATIV_GX2_VF_MIN=16 NATIV_GX2_DCSTORE=1 NATIV_PRESENT_INFLIGHT=3 NATIV_USSE_FRAME_FAST=1 NATIV_NGS_NO_REVERB=1: 30 fps menus, graphics 28-36 ms with 24-32 ms idle in 163K-183K tri fights (2026-12-26)
+# NATIV_GX2_SCALE=720:854 + RECOMP_GPU_F16=ultrafast: 854x480 (480p 16:9 GamePad native, +40% pixels over Vita / +43% over PS2), 27.1-29.6 fps, present 0.3-0.6 ms (2026-12-26)
+# RECOMP_NGS_NO_STAGES=1: skip NGS voice stage DSP filters; NATIV_GX2_FRAMEBLEND=0/1 toggles 60 Hz blended intermediate frame in override.txt
+RUN_ENV = "RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=1 NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=1 NATIV_GX2_SCALE=720:854 NATIV_GX2_VFETCH=1 NATIV_CORE_OTHER=012 NATIV_GX2_VCACHE_MB=48 NATIV_GX2_VC_SAMPLES=4 NATIV_GX2_VF_MIN=16 NATIV_GX2_DCSTORE=1 NATIV_PRESENT_INFLIGHT=3 NATIV_USSE_FRAME_FAST=1 NATIV_NGS_NO_REVERB=1 NATIV_CORE_PARTICLE=012 RECOMP_GPU_F16=ultrafast RECOMP_NGS_NO_STAGES=1"

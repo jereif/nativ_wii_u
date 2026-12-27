@@ -124,6 +124,33 @@ static void draw_screen_tex(int k, const GX2ColorBuffer *cb, const GX2Texture *t
 	GX2SetAttribBuffer(0, 4 * 10 * sizeof(float), 10 * sizeof(float), quad[k]);
 	GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
 }
+static float *quad_half[2];
+static void draw_screen_blend(int k, const GX2ColorBuffer *cb, const GX2Texture *t, uint32_t w, uint32_t h, float alpha) {
+	if (!t || !t->surface.image) return;
+	if (!quad_half[k]) quad_half[k] = (float *)gpu_alloc(4 * 10 * sizeof(float), GX2_VERTEX_BUFFER_ALIGNMENT);
+	if (!quad_half[k]) return;
+	quad_fit(k, w, h, cb->surface.width, cb->surface.height, (float)w / t->surface.width, (float)h / t->surface.height);
+	memcpy(quad_half[k], quad[k], 4 * 10 * sizeof(float));
+	for (int i = 0; i < 4; i++) quad_half[k][i * 10 + 9] = alpha;
+	DCFlushRange(quad_half[k], 4 * 10 * sizeof(float));
+	GX2Invalidate(GX2_INVALIDATE_MODE_CPU_ATTRIBUTE_BUFFER, quad_half[k], 4 * 10 * sizeof(float));
+	GX2SetViewport(0, 0, (float)cb->surface.width, (float)cb->surface.height, 0.0f, 1.0f);
+	GX2SetScissor(0, 0, cb->surface.width, cb->surface.height);
+	GX2SetTargetChannelMasks(GX2_CHANNEL_MASK_RGBA, 0, 0, 0, 0, 0, 0, 0);
+	GX2SetAlphaTest(FALSE, GX2_COMPARE_FUNC_ALWAYS, 0.0f);
+	GX2SetRasterizerClipControl(TRUE, TRUE);
+	GX2SetShaderMode(GX2_SHADER_MODE_UNIFORM_REGISTER);
+	GX2SetFetchShader(&fs); GX2SetVertexShader(&vs); GX2SetPixelShader(&ps);
+	GX2SetPixelTexture(t, 0); GX2SetPixelSampler(&samp, 0);
+	GX2SetDepthOnlyControl(FALSE, FALSE, GX2_COMPARE_FUNC_ALWAYS);
+	GX2SetBlendControl(GX2_RENDER_TARGET_0, GX2_BLEND_MODE_SRC_ALPHA, GX2_BLEND_MODE_INV_SRC_ALPHA, GX2_BLEND_COMBINE_MODE_ADD,
+		FALSE, GX2_BLEND_MODE_ZERO, GX2_BLEND_MODE_ONE, GX2_BLEND_COMBINE_MODE_ADD);
+	GX2SetColorControl(GX2_LOGIC_OP_COPY, 1, FALSE, TRUE);
+	GX2SetCullOnlyControl(GX2_FRONT_FACE_CCW, FALSE, FALSE);
+	GX2SetAttribBuffer(0, 4 * 10 * sizeof(float), 10 * sizeof(float), quad_half[k]);
+	GX2DrawEx(GX2_PRIMITIVE_MODE_QUADS, 4, 0, 1);
+	GX2SetColorControl(GX2_LOGIC_OP_COPY, 0, FALSE, TRUE);
+}
 /* the rear panel's cursor (input_wiiu.c, ZL held) over the picture: a small square, yellow, red while it touches */
 static GX2Texture white; static float *mark[2];
 static void draw_mark(int k, const GX2ColorBuffer *cb, uint32_t w, uint32_t h) {
@@ -172,12 +199,51 @@ void wiiu_present_target(const GX2Texture *t, uint32_t w, uint32_t h) {
 	 * swaps are still to flip. NATIV_PRESENT_SYNC=1: WHB's own */
 	static int sync = -1; if (sync < 0) { const char *e = getenv("NATIV_PRESENT_SYNC"); sync = (e && atoi(e)) || (getenv("NATIV_PROF_GPU") && atoi(getenv("NATIV_PROF_GPU"))); }
 	static uint32_t inflight; if (!inflight) { const char *e = getenv("NATIV_PRESENT_INFLIGHT"); inflight = e && atoi(e) > 0 ? (uint32_t)atoi(e) : 2; }
+	/* NATIV_GX2_FRAMEBLEND=1 (opt-in, toggleable via override.txt): emits one 50% blended intermediate frame (prev + curr)
+	 * before each real frame to smooth ~30 fps motion on 60 Hz TV/GamePad displays. */
+	static int frameblend = -1;
+	if (frameblend < 0) { const char *e = getenv("NATIV_GX2_FRAMEBLEND"); frameblend = e && atoi(e) != 0; if (frameblend) fprintf(stderr, "wiiu present: NATIV_GX2_FRAMEBLEND=1 enabled\n"); }
+	static GX2Texture prev_tex;
+	static uint32_t prev_w, prev_h;
+	static int prev_ok;
+	if (frameblend) {
+		int same = prev_tex.surface.image && prev_tex.surface.width == t->surface.width && prev_tex.surface.height == t->surface.height
+			&& prev_tex.surface.format == t->surface.format && prev_tex.surface.tileMode == t->surface.tileMode && prev_tex.surface.aa == t->surface.aa;
+		if (!same) {
+			if (prev_tex.surface.image) MEMFreeToDefaultHeap(prev_tex.surface.image);
+			memset(&prev_tex, 0, sizeof prev_tex);
+			prev_tex.surface.dim = t->surface.dim; prev_tex.surface.width = t->surface.width; prev_tex.surface.height = t->surface.height;
+			prev_tex.surface.depth = 1; prev_tex.surface.mipLevels = 1; prev_tex.surface.format = t->surface.format;
+			prev_tex.surface.aa = t->surface.aa; prev_tex.surface.use = GX2_SURFACE_USE_TEXTURE | GX2_SURFACE_USE_COLOR_BUFFER;
+			prev_tex.surface.tileMode = t->surface.tileMode; prev_tex.viewNumMips = 1; prev_tex.viewNumSlices = 1;
+			prev_tex.compMap = GX2_COMP_MAP(GX2_SQ_SEL_R, GX2_SQ_SEL_G, GX2_SQ_SEL_B, GX2_SQ_SEL_1);
+			GX2CalcSurfaceSizeAndAlignment(&prev_tex.surface);
+			GX2InitTextureRegs(&prev_tex);
+			prev_tex.surface.image = gpu_alloc(prev_tex.surface.imageSize, prev_tex.surface.alignment);
+			prev_ok = 0;
+			fprintf(stderr, "wiiu present: frameblend prev_tex %ux%u (%u B, %s)\n", prev_tex.surface.width, prev_tex.surface.height, prev_tex.surface.imageSize, prev_tex.surface.image ? "ok" : "OOM");
+		}
+		if (prev_ok && prev_tex.surface.image && prev_w == w && prev_h == h) {
+			if (sync) WHBGfxBeginRender();
+			else for (int i = 0; i < 10; i++) { uint32_t sc, fc; OSTime lf, lv; GX2GetSwapStatus(&sc, &fc, &lf, &lv); if (sc - fc < inflight) break; GX2WaitForVsync(); }
+			WHBGfxBeginRenderTV(); draw_screen_tex(0, WHBGfxGetTVColourBuffer(), &prev_tex, w, h); draw_screen_blend(0, WHBGfxGetTVColourBuffer(), &view, w, h, 0.5f); draw_mark(0, WHBGfxGetTVColourBuffer(), w, h); WHBGfxFinishRenderTV();
+			WHBGfxBeginRenderDRC(); draw_screen_tex(1, WHBGfxGetDRCColourBuffer(), &prev_tex, w, h); draw_screen_blend(1, WHBGfxGetDRCColourBuffer(), &view, w, h, 0.5f); draw_mark(1, WHBGfxGetDRCColourBuffer(), w, h); WHBGfxFinishRenderDRC();
+			if (sync) WHBGfxFinishRender();
+			else { GX2SwapScanBuffers(); GX2Flush(); GX2SetTVEnable(TRUE); GX2SetDRCEnable(TRUE); }
+		}
+	}
 	if (sync) WHBGfxBeginRender();
 	else for (int i = 0; i < 10; i++) { uint32_t sc, fc; OSTime lf, lv; GX2GetSwapStatus(&sc, &fc, &lf, &lv); if (sc - fc < inflight) break; GX2WaitForVsync(); }
 	WHBGfxBeginRenderTV(); draw_screen_tex(0, WHBGfxGetTVColourBuffer(), &view, w, h); draw_mark(0, WHBGfxGetTVColourBuffer(), w, h); WHBGfxFinishRenderTV();
 	WHBGfxBeginRenderDRC(); draw_screen_tex(1, WHBGfxGetDRCColourBuffer(), &view, w, h); draw_mark(1, WHBGfxGetDRCColourBuffer(), w, h); WHBGfxFinishRenderDRC();
 	if (sync) WHBGfxFinishRender();
 	else { GX2SwapScanBuffers(); GX2Flush(); GX2SetTVEnable(TRUE); GX2SetDRCEnable(TRUE); }   /* (every frame, as WHBGfxFinishRender: once only left both screens black after HOME) */
+	if (frameblend && prev_tex.surface.image && prev_tex.surface.imageSize == t->surface.imageSize) {
+		GX2Surface src = t->surface;
+		GX2CopySurface(&src, 0, 0, &prev_tex.surface, 0, 0);
+		GX2Invalidate(GX2_INVALIDATE_MODE_TEXTURE, prev_tex.surface.image, prev_tex.surface.imageSize);
+		prev_w = w; prev_h = h; prev_ok = 1;
+	}
 }
 
 /* one present (the main thread, its ~60 Hz loop): the latest frame, or the last one again if none came */

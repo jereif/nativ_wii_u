@@ -292,7 +292,7 @@ uint32_t usse_spirv_vary_ncomp(const UsseVertexLayout *vl, int word) {
 }
 static int f16_mode(void) {
 	static int m = -1;
-	if (m < 0) { const char *e = getenv("RECOMP_GPU_F16"); m = !e || !*e || !strcmp(e, "masked") ? 1 : !strcmp(e, "native") ? 2 : !strcmp(e, "fast") ? 3 : 0; }
+	if (m < 0) { const char *e = getenv("RECOMP_GPU_F16"); m = !e || !*e || !strcmp(e, "masked") ? 1 : !strcmp(e, "native") ? 2 : !strcmp(e, "fast") ? 3 : !strcmp(e, "ultrafast") ? 4 : 0; }
 	return m;
 }
 /* RECOMP_GPU_F16=fast (GPUs without half conversions: the Wii U's R700, where CafeGLSL builds PackHalf2x16 / UnpackHalf2x16 out of
@@ -305,27 +305,34 @@ static uint32_t half_to_float_fast(Spv *s, uint32_t h) {
 	/* (exponent 31: infinity / NaN, rebased to the float's 255 -- 0x70000000 instead of 0x38000000. Without it a NaN came back
 	 * a large finite number: GoW II's sky bloom (SkyboxBloom + Upsample COLORMOD) added it over the whole frame, a white screen
 	 * from then on, 2026-11-30) */
-	uint32_t top = result2(s, &s->func, SpvOpUGreaterThanEqual, t_bool(s), mag, c_uint(s, 0x7c00u));
-	uint32_t bias = result3(s, &s->func, SpvOpSelect, t_uint(s), top, c_uint(s, 0x70000000u), c_uint(s, 0x38000000u));
-	uint32_t bits = uop2(s, SpvOpIAdd, uop2(s, SpvOpShiftLeftLogical, mag, c_uint(s, 13)), bias);
+	uint32_t bits;
+	if (f16_mode() == 4) {   /* ultrafast: drop Inf/NaN rebase branch; keep zero check */
+		bits = uop2(s, SpvOpIAdd, uop2(s, SpvOpShiftLeftLogical, mag, c_uint(s, 13)), c_uint(s, 0x38000000u));
+	} else {
+		uint32_t top = result2(s, &s->func, SpvOpUGreaterThanEqual, t_bool(s), mag, c_uint(s, 0x7c00u));
+		uint32_t bias = result3(s, &s->func, SpvOpSelect, t_uint(s), top, c_uint(s, 0x70000000u), c_uint(s, 0x38000000u));
+		bits = uop2(s, SpvOpIAdd, uop2(s, SpvOpShiftLeftLogical, mag, c_uint(s, 13)), bias);
+	}
 	bits = result3(s, &s->func, SpvOpSelect, t_uint(s), result2(s, &s->func, SpvOpIEqual, t_bool(s), mag, c_uint(s, 0)), c_uint(s, 0), bits);
 	return result1(s, &s->func, SpvOpBitcast, t_float(s), uop2(s, SpvOpBitwiseOr, sign, bits));
 }
 static uint32_t float_to_half_fast(Spv *s, uint32_t f) {
 	uint32_t bits = result1(s, &s->func, SpvOpBitcast, t_uint(s), f);
 	uint32_t sign = uop2(s, SpvOpBitwiseAnd, uop2(s, SpvOpShiftRightLogical, bits, c_uint(s, 16)), c_uint(s, 0x8000u));
-	uint32_t v = uop2(s, SpvOpISub, result1(s, &s->func, SpvOpBitcast, t_int(s), uop2(s, SpvOpShiftRightLogical, uop2(s, SpvOpBitwiseAnd, bits, c_uint(s, 0x7fffffffu)), c_uint(s, 13))), c_int(s, 0x1c000));
-	uint32_t cl = nid(s); INS(&s->func, SpvOpExtInst, t_int(s), cl, s->glsl_ext, 45 /*SClamp*/, v, c_int(s, 0), c_int(s, 0x7bff));
-	/* infinity and NaN keep their encodings (0x7c00, a NaN 0x7e00): clamped to 65504 a NaN became the brightest finite value */
 	uint32_t fabs_ = uop2(s, SpvOpBitwiseAnd, bits, c_uint(s, 0x7fffffffu));
+	uint32_t v = uop2(s, SpvOpISub, result1(s, &s->func, SpvOpBitcast, t_int(s), uop2(s, SpvOpShiftRightLogical, fabs_, c_uint(s, 13))), c_int(s, 0x1c000));
+	uint32_t cl = nid(s); INS(&s->func, SpvOpExtInst, t_int(s), cl, s->glsl_ext, 45 /*SClamp*/, v, c_int(s, 0), c_int(s, 0x7bff));
+	uint32_t clu = result1(s, &s->func, SpvOpBitcast, t_uint(s), cl);
+	if (f16_mode() == 4) return uop2(s, SpvOpBitwiseOr, sign, clu);   /* ultrafast: drop Inf/NaN preservation branch */
+	/* infinity and NaN keep their encodings (0x7c00, a NaN 0x7e00): clamped to 65504 a NaN became the brightest finite value */
 	uint32_t top = result2(s, &s->func, SpvOpUGreaterThanEqual, t_bool(s), fabs_, c_uint(s, 0x7f800000u));
 	uint32_t nan1 = nid(s); INS(&s->func, SpvOpExtInst, t_uint(s), nan1, s->glsl_ext, 38 /*UMin*/, uop2(s, SpvOpISub, fabs_, c_uint(s, 0x7f800000u)), c_uint(s, 1));
 	uint32_t topv = uop2(s, SpvOpBitwiseOr, c_uint(s, 0x7c00u), uop2(s, SpvOpShiftLeftLogical, nan1, c_uint(s, 9)));
-	uint32_t hv = result3(s, &s->func, SpvOpSelect, t_uint(s), top, topv, result1(s, &s->func, SpvOpBitcast, t_uint(s), cl));
+	uint32_t hv = result3(s, &s->func, SpvOpSelect, t_uint(s), top, topv, clu);
 	return uop2(s, SpvOpBitwiseOr, sign, hv);
 }
 static uint32_t half_to_float_spv(Spv *s, uint32_t h_u32) {
-	if (f16_mode() == 3) return half_to_float_fast(s, h_u32);
+	if (f16_mode() >= 3) return half_to_float_fast(s, h_u32);
 	if (f16_mode()) {   /* GLSL.std.450 UnpackHalf2x16: the low half of the word, exact */
 		uint32_t v2 = result3(s, &s->func, SpvOpExtInst, t_vec(s, t_float(s), 2), s->glsl_ext, 62 /*UnpackHalf2x16*/, h_u32);
 		return composite_extract1(s, t_float(s), v2, 0);
@@ -361,7 +368,7 @@ static uint32_t half_to_float_spv(Spv *s, uint32_t h_u32) {
  * screen. Denormals, flush-to-zero, overflow-to-infinity and NaN's quiet bit are all handled now,
  * via OpSelect instead of real branches (this pass stays single-basic-block throughout). */
 static uint32_t float_to_half_spv(Spv *s, uint32_t f) {
-	if (f16_mode() == 3) return float_to_half_fast(s, f);
+	if (f16_mode() >= 3) return float_to_half_fast(s, f);
 	if (f16_mode()) {
 		uint32_t bits = result1(s, &s->func, SpvOpBitcast, t_uint(s), f), src = f;
 		uint32_t e = result3(s, &s->func, SpvOpBitFieldUExtract, t_uint(s), bits, c_uint(s, 23), c_uint(s, 8));

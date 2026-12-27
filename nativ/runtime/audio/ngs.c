@@ -196,6 +196,7 @@ static const int rv_er_tap[2][RV_ER_TAPS] = { { 0, 89, 197, 263, 379, 461, 587, 
 static const signed char rv_er_sign[2][RV_ER_TAPS] = { { 1, -1, 1, 1, -1, 1, -1, -1, 1, -1, 1, -1 }, { -1, 1, 1, -1, 1, -1, -1, 1, -1, 1, 1, -1 } };
 static const int rv_er_ap[2][2] = { { 142, 107 }, { 151, 113 } };
 static float rv_er_g[2][RV_ER_TAPS];
+static int getenv_no_reverb(void) { static int v = -1; if (v < 0) { const char *e = getenv("NATIV_NGS_NO_REVERB"); v = e && *e == '1'; } return v; }
 static void reverb_run(Reverb *r, const ReverbSet *s, const float *in, float *out, uint32_t gn) {
 	const float damp = s->damp, dry = s->dry, win = s->wet_in;
 	if (!rv_er_g[0][0]) for (int ch = 0; ch < 2; ch++) {   /* the taps' gains: fading 1.5 dB a tap, unit energy */
@@ -247,6 +248,7 @@ static Voice voices[512];
 static int nvoices;
 static Patch patches[1024];
 static int npatches;
+static int src_head[512], patch_next[1024], patch_dst_i[1024];   /* per-update O(1) outgoing patch lists built in h_system_update_body */
 static uint32_t granularity = 512, sample_rate = 48000;
 static int logged;
 
@@ -865,6 +867,61 @@ static void play_granule(Voice *v, uint32_t pp, int kind, int ch, float rate, do
 	const uint32_t fb = 2u * (uint32_t)ch;
 	double frac = v->frac;
 	uint32_t pbuf = ~0u, pdata = 0, pbytes = 0;
+	if (lin && !dump_dir) {   /* fast linear path: keep the 2-sample window in registers instead of ring-buffer pushes */
+		const float inv = 1.0f / 32768.0f;
+		const float *hl = &v->rs_h[0][v->rs_i + 1], *hr = &v->rs_h[1][v->rs_i + 1];
+		float pl = hl[RS_TAPS - 2], nl = hl[RS_TAPS - 1];
+		float pr = hr[RS_TAPS - 2], nr = hr[RS_TAPS - 1];
+		const int mono = (kind == 2 ? v->at9_ch : ch) == 1;
+		for (uint32_t f = 0; f < granularity; f++) {
+			while (frac >= 1.0) {
+				float l = 0, r = 0; int ok = 0;
+				if (kind == 2) {
+					if (v->pcm_pos < v->pcm_len) {
+						const int16_t *ps = v->pcm + v->pcm_pos * v->at9_ch;
+						l = ps[0] * inv; r = v->at9_ch > 1 ? ps[1] * inv : l;
+						v->pcm_pos++; v->samples_gen += (uint32_t)v->at9_ch; ok = 1;
+					} else ok = fetch_at9(v, pp, rate, &l, &r) ? 1 : -1;
+				} else if (kind == 1) {
+					if (v->ad_valid && v->ad_frame_buf == v->buffer && v->ad_frame_pos == v->byte_pos && v->ad_idx < 27) {
+						const int16_t a = v->ad_pcm[0][v->ad_idx];
+						l = a * inv; r = mono ? l : v->ad_pcm[1][v->ad_idx] * inv;
+						v->ad_idx++; v->samples_gen += (uint32_t)ch; ok = 1;
+					} else ok = fetch_adpcm(v, pp, ch, rate, &l, &r) ? 1 : -1;
+				} else {
+					if (pbuf != v->buffer) { pbuf = v->buffer; if (pbuf <= 3) { pdata = RD32(pp + P_BUF(pbuf)); pbytes = RD32(pp + P_BUF(pbuf) + 4); } else pdata = 0; }
+					if (pdata && pbytes >= fb && v->byte_pos + fb <= pbytes) {
+						const int16_t a = (int16_t)RD16(pdata + v->byte_pos);
+						l = a * inv; r = mono ? l : (int16_t)RD16(pdata + v->byte_pos + 2) * inv;
+						v->byte_pos += fb; v->bytes_consumed += fb; v->samples_gen += (uint32_t)ch; ok = 1;
+					} else { ok = fetch_pcm(v, pp, ch, rate, &l, &r) ? 1 : -1; pbuf = ~0u; }
+				}
+				if (ok < 0) {
+					v->rs_i = (v->rs_i + 1) & (RS_TAPS - 1);
+					v->rs_h[0][v->rs_i] = v->rs_h[0][v->rs_i + RS_TAPS] = nl;
+					v->rs_h[1][v->rs_i] = v->rs_h[1][v->rs_i + RS_TAPS] = nr;
+					v->frac = frac; v->playing = 0;
+					if (f < granularity) memset(out + 2 * f, 0, sizeof(float) * 2 * (granularity - f));
+					return;
+				}
+				pl = nl; nl = l; pr = nr; nr = r;
+				frac -= 1.0;
+			}
+			const float a = (float)frac;
+			const float l = pl + a * (nl - pl);
+			out[2 * f] = l;
+			out[2 * f + 1] = mono ? l : pr + a * (nr - pr);
+			frac += step;
+		}
+		v->rs_i = (v->rs_i + 1) & (RS_TAPS - 1);
+		v->rs_h[0][v->rs_i] = v->rs_h[0][v->rs_i + RS_TAPS] = pl;
+		v->rs_h[1][v->rs_i] = v->rs_h[1][v->rs_i + RS_TAPS] = pr;
+		v->rs_i = (v->rs_i + 1) & (RS_TAPS - 1);
+		v->rs_h[0][v->rs_i] = v->rs_h[0][v->rs_i + RS_TAPS] = nl;
+		v->rs_h[1][v->rs_i] = v->rs_h[1][v->rs_i + RS_TAPS] = nr;
+		v->frac = frac;
+		return;
+	}
 	for (uint32_t f = 0; f < granularity; f++) {
 		while (frac >= 1.0) {   /* past the newest source sample: the next one */
 			float l = 0, r = 0; int ok = 0;
@@ -889,7 +946,7 @@ static void play_granule(Voice *v, uint32_t pp, int kind, int ch, float rate, do
 				}
 				if (!ok) { ok = fetch_pcm(v, pp, ch, rate, &l, &r) ? 1 : -1; pbuf = ~0u; }
 			}
-			if (ok < 0) { v->frac = frac; v->playing = 0; return; }
+			if (ok < 0) { v->frac = frac; v->playing = 0; if (f < granularity) memset(out + 2 * f, 0, sizeof(float) * 2 * (granularity - f)); return; }
 			rs_push(v, l, r); frac -= 1.0;
 		}
 		float l, r;
@@ -897,7 +954,7 @@ static void play_granule(Voice *v, uint32_t pp, int kind, int ch, float rate, do
 			const float *hl = &v->rs_h[0][v->rs_i + 1], *hr = &v->rs_h[1][v->rs_i + 1], a = (float)frac;
 			l = hl[RS_TAPS - 2] + a * (hl[RS_TAPS - 1] - hl[RS_TAPS - 2]); r = hr[RS_TAPS - 2] + a * (hr[RS_TAPS - 1] - hr[RS_TAPS - 2]);
 		} else { v->frac = frac; rs_read(v, step, &l, &r); }
-		out[2 * f] += l; out[2 * f + 1] += r;
+		out[2 * f] = l; out[2 * f + 1] = r;
 		frac += step;
 	}
 	v->frac = frac;
@@ -907,7 +964,7 @@ static void render_player(Voice *v, float *out /* stereo, granularity frames */)
 	int ch = (int8_t)RD8(pp + P_CHANNELS);
 	if (ch < 1 || ch > 2) ch = 1;
 	int type = (int8_t)RD8(pp + P_TYPE);
-	if (type != 0 && type != 1) { static int said; if (!said++) fprintf(stderr, "    ngs: player type %d not rendered\n", type); return; }
+	if (type != 0 && type != 1) { static int said; if (!said++) fprintf(stderr, "    ngs: player type %d not rendered\n", type); memset(out, 0, sizeof(float) * 2 * granularity); return; }
 	float freq; freq = RDF(pp + P_FREQ);
 	float scal; scal = RDF(pp + P_SCALAR);
 	if (!(freq > 0)) freq = (float)sample_rate;
@@ -1008,12 +1065,12 @@ static int fetch_at9(Voice *v, uint32_t pp, float rate, float *l, float *r) {
 static void render_at9(Voice *v, float *out) {
 	uint32_t pp = v->params[0], cfg = RD32(pp + A_CONFIG);
 	uint8_t b[4] = {cfg & 0xff, cfg >> 8 & 0xff, cfg >> 16 & 0xff, cfg >> 24};
-	if (b[0] != 0xfe) return;   /* no parameters yet: a voice may be played before they're set */
+	if (b[0] != 0xfe) { memset(out, 0, sizeof(float) * 2 * granularity); return; }   /* no parameters yet: a voice may be played before they're set */
 	if (!v->at9 || v->at9_cfg != cfg) {
 		if (v->at9) Atrac9ReleaseHandle(v->at9);
 		v->at9 = Atrac9GetHandle();
 		int e = Atrac9InitDecoder(v->at9, b);
-		if (e) { fprintf(stderr, "    ngs: ATRAC9 configuration %02x %02x %02x %02x rejected (%d)\n", b[0], b[1], b[2], b[3], e); Atrac9ReleaseHandle(v->at9); v->at9 = 0; v->playing = 0; return; }
+		if (e) { fprintf(stderr, "    ngs: ATRAC9 configuration %02x %02x %02x %02x rejected (%d)\n", b[0], b[1], b[2], b[3], e); Atrac9ReleaseHandle(v->at9); v->at9 = 0; v->playing = 0; memset(out, 0, sizeof(float) * 2 * granularity); return; }
 		Atrac9CodecInfo ci; Atrac9GetCodecInfo(v->at9, &ci);
 		v->at9_ch = ci.channels; v->at9_samples = ci.frameSamples; v->at9_cfg = cfg;
 		v->at9_sf_bytes = ci.superframeSize; v->at9_sf_frames = ci.framesInSuperframe; v->at9_frame = 0;
@@ -1172,10 +1229,11 @@ static int voice_channels(const Voice *v) {
  * identity (row 0 all left, row 1 all right: a game that never pans it) keeps both rows, centred as before */
 static void route(Voice *v, const float *out, uint32_t gn) {
 	const int mono = voice_channels(v) == 1;
-	for (int p = 0; p < npatches; p++) {
-		if (!patches[p].active || patches[p].src != v->handle) continue;
-		Voice *d = voice_of(patches[p].dst);
-		if (!d || !d->acc) continue;
+	for (int p = src_head[VIDX(v)]; p >= 0; p = patch_next[p]) {
+		const int di = patch_dst_i[p];
+		if (di < 0) continue;
+		Voice *d = &voices[di];
+		if (!d->acc) continue;
 		if (d->def == DEF_SIDECHAIN && patches[p].input > 0) continue;   /* the key input: it only steers the (unmodelled) gain */
 		const float (*m)[2] = patches[p].vol;
 		const int row0 = mono && !(m[0][1] == 0 && m[1][0] == 0 && m[1][1] != 0);
@@ -1253,13 +1311,23 @@ static void h_system_update_body(Cpu *c) {
 	dump_setup(); updates++;
 	static float tmp[2 * 4096];
 	uint32_t gn = granularity > 4096 ? 4096 : granularity;
+	for (int i = 0; i < nvoices; i++) src_head[i] = -1;
+	for (int p = 0; p < npatches; p++) {
+		if (!patches[p].active) continue;
+		Voice *s = voice_of(patches[p].src);
+		if (!s) continue;
+		Voice *d = voice_of(patches[p].dst);
+		patch_dst_i[p] = d ? VIDX(d) : -1;
+		const int si = VIDX(s);
+		patch_next[p] = src_head[si];
+		src_head[si] = p;
+	}
 	for (int i = 0; i < nvoices; i++) if (voices[i].acc) memset(voices[i].acc, 0, sizeof(float) * 2 * gn);
 	for (int i = 0; i < nvoices; i++) if (voices[i].playing && !voices[i].paused) voices[i].upd_active++;   /* (h_voice_info) */
 	for (int i = 0; i < nvoices; i++) {
 		Voice *v = &voices[i];
 		if (!v->playing || v->paused) continue;
 		if (!PCM_PLAYER(v->def) && !AT9_VOICE(v->def)) continue;
-		memset(tmp, 0, sizeof(float) * 2 * gn);
 		int had = ndue;
 		np_t = plat_now_us(); np_voices++;
 		if (AT9_VOICE(v->def)) render_at9(v, tmp); else render_player(v, tmp);
@@ -1325,7 +1393,7 @@ static void h_system_update_body(Cpu *c) {
 			if (wait && !cycle) continue;
 			Voice *v = &voices[bus[b]];
 			if (PASS_BUS(v->def)) route(v, v->acc, gn);
-			else if (v->rv && reverb_bypassed(v)) { memset(v->rv, 0, sizeof *v->rv); route(v, v->acc, gn); }   /* (its tail cleared: nothing stale when the game turns it back on) */
+			else if (v->rv && (reverb_bypassed(v) || getenv_no_reverb())) { memset(v->rv, 0, sizeof *v->rv); route(v, v->acc, gn); }   /* (its tail cleared: nothing stale when the game turns it back on; NATIV_NGS_NO_REVERB=1: opt-in dry audio) */
 			else if (v->rv) {
 				if (dump_dir) { char path[1024]; snprintf(path, sizeof path, "%s/rv%d_in_pass0.wav", dump_dir, bus[b]); static Wav rin[512]; wav_put(&rin[bus[b]], path, sample_rate, 2, 3, v->acc, 2 * gn * 4); }
 				ReverbSet rs; reverb_settings(v->params, sample_rate, &rs);

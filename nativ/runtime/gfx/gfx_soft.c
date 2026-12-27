@@ -1721,6 +1721,17 @@ void gfx_vertex_pack(const GfxVertexPacker *pk, uint32_t ix, uint32_t *out) {
 	if (pk->index_reg >= 0) out[pk->index_reg] = ix;
 	if (pk->instance_reg >= 0) out[pk->instance_reg] = 0;
 }
+static void init_pack_luts(uint32_t u8n_f32[256], uint32_t s8n_f32[256], uint16_t u8n_f16[256], uint16_t s8n_f16[256]) {
+	for (int i = 0; i < 256; i++) {
+		float fu = i / 255.0f;
+		float fs = (int8_t)i / 127.0f;
+		if (fs < -1.0f) fs = -1.0f;
+		memcpy(&u8n_f32[i], &fu, 4);
+		memcpy(&s8n_f32[i], &fs, 4);
+		u8n_f16[i] = (uint16_t)usse_float_to_lane(fu, 5 /*TY_F16*/);
+		s8n_f16[i] = (uint16_t)usse_float_to_lane(fs, 5 /*TY_F16*/);
+	}
+}
 void gfx_vertex_pack_range(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv, uint32_t *out, uint32_t wps, int zeroed) {
 	if (!nv) return;
 	if (pk->slow) {
@@ -1731,6 +1742,10 @@ void gfx_vertex_pack_range(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv, 
 		}
 		return;
 	}
+	static uint32_t u8n_f32[256], s8n_f32[256];
+	static uint16_t u8n_f16[256], s8n_f16[256];
+	static int luts_ready;
+	if (!luts_ready) { init_pack_luts(u8n_f32, s8n_f32, u8n_f16, s8n_f16); luts_ready = 1; }
 	if (!zeroed) memset(out, 0, (size_t)nv * wps * 4u);
 	for (int i = 0; i < pk->n; i++) {
 		const GfxPackAttr *p = &pk->a[i];
@@ -1738,10 +1753,17 @@ void gfx_vertex_pack_range(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv, 
 		const uint8_t *src = (const uint8_t *)G(p->base + lo * stride);
 		uint32_t *dst = out + p->reg;
 		if (p->kind == 1) {
-			const int nw = (p->rawlen + 3) / 4;
-			for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
-				memcpy(dst, src, p->rawlen);
-				for (int w = 0; w < nw; w++) dst[w] = LE32(dst[w]);
+			if ((p->rawlen & 3) == 0) {
+				const int nw = p->rawlen / 4;
+				for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
+					for (int w = 0; w < nw; w++) { uint32_t u; memcpy(&u, src + 4 * w, 4); dst[w] = LE32(u); }
+				}
+			} else {
+				const int nw = (p->rawlen + 3) / 4;
+				for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
+					memcpy(dst, src, p->rawlen);
+					for (int w = 0; w < nw; w++) dst[w] = LE32(dst[w]);
+				}
 			}
 			continue;
 		}
@@ -1758,12 +1780,39 @@ void gfx_vertex_pack_range(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv, 
 		}
 		if (p->kind == 3 && p->fmt == 8) {
 			const int comps = p->comps, dcomps = p->dcomps;
+			const int nwords = (dcomps + 1) / 2;
 			for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
-				for (int c = 0; c < dcomps; c++) {
-					uint32_t h;
-					if (c < comps) { h = (uint32_t)src[2 * c] | (uint32_t)src[2 * c + 1] << 8; if ((h & 0x7c00u) == 0x7c00u && (h & 0x3ffu)) h = (h & 0x8000u) | 0x7e00u; }
-					else h = c == 3 ? 0x3c00u : 0u;
-					dst[c / 2] |= h << (16 * (c & 1));
+				for (int w = 0; w < nwords; w++) {
+					int c0 = 2 * w, c1 = c0 + 1;
+					uint32_t h0, h1 = 0;
+					if (c0 < comps) { h0 = (uint32_t)src[2 * c0] | (uint32_t)src[2 * c0 + 1] << 8; if ((h0 & 0x7c00u) == 0x7c00u && (h0 & 0x3ffu)) h0 = (h0 & 0x8000u) | 0x7e00u; }
+					else h0 = c0 == 3 ? 0x3c00u : 0u;
+					if (c1 < dcomps) {
+						if (c1 < comps) { h1 = (uint32_t)src[2 * c1] | (uint32_t)src[2 * c1 + 1] << 8; if ((h1 & 0x7c00u) == 0x7c00u && (h1 & 0x3ffu)) h1 = (h1 & 0x8000u) | 0x7e00u; }
+						else h1 = c1 == 3 ? 0x3c00u : 0u;
+					}
+					dst[w] = h0 | (h1 << 16);
+				}
+			}
+			continue;
+		}
+		if (p->fmt == 4 || p->fmt == 5) {
+			const int comps = p->comps, dcomps = p->dcomps;
+			if (p->kind == 2) {
+				const uint32_t *lut = p->fmt == 4 ? u8n_f32 : s8n_f32;
+				for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
+					for (int c = 0; c < dcomps; c++) dst[c] = c < comps ? lut[src[c]] : (c == 3 ? 0x3f800000u : 0u);
+				}
+			} else {
+				const uint16_t *lut = p->fmt == 4 ? u8n_f16 : s8n_f16;
+				const int nwords = (dcomps + 1) / 2;
+				for (uint32_t v = 0; v < nv; v++, src += stride, dst += wps) {
+					for (int w = 0; w < nwords; w++) {
+						int c0 = 2 * w, c1 = c0 + 1;
+						uint32_t h0 = c0 < comps ? lut[src[c0]] : (c0 == 3 ? 0x3c00u : 0u);
+						uint32_t h1 = c1 < dcomps ? (c1 < comps ? lut[src[c1]] : (c1 == 3 ? 0x3c00u : 0u)) : 0u;
+						dst[w] = h0 | (h1 << 16);
+					}
 				}
 			}
 			continue;
@@ -1773,7 +1822,15 @@ void gfx_vertex_pack_range(const GfxVertexPacker *pk, uint32_t lo, uint32_t nv, 
 			float fc[4] = {0, 0, 0, 1};
 			for (int k = 0; k < comps; k++) fc[k] = attr_comp_h(src, fmt, k);
 			if (kind == 2) { for (int c = 0; c < dcomps; c++) memcpy(dst + c, &fc[c], 4); }
-			else for (int c = 0; c < dcomps; c++) dst[c / 2] |= usse_float_to_lane(fc[c], 5 /*TY_F16*/) << (16 * (c & 1));
+			else {
+				const int nwords = (dcomps + 1) / 2;
+				for (int w = 0; w < nwords; w++) {
+					int c0 = 2 * w, c1 = c0 + 1;
+					uint32_t h0 = usse_float_to_lane(fc[c0], 5 /*TY_F16*/);
+					uint32_t h1 = c1 < dcomps ? usse_float_to_lane(fc[c1], 5 /*TY_F16*/) : 0u;
+					dst[w] = h0 | (h1 << 16);
+				}
+			}
 		}
 	}
 	if (pk->index_reg >= 0) {

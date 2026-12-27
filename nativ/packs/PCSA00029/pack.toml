@@ -33,3 +33,20 @@ TEST_TOLERANCE = 35        # the menu's jungle background (foliage, light shafts
 [versions."1.00"]
 sha256 = "3c5d2b3a815ffb2f559efcb61dd1c524c2e9b960d01ab346d1778550e9485e08"
 status = "supported"
+
+# Experimental Wii U bring-up (2026-12-27): nativ-wiiu/tools/wiiu_game.py PCSA00029 show|launch|build|push
+[wiiu]
+APP = "uncharted"
+CHANNEL_ID = "0005000010554741"
+CHANNEL_NAME = "Uncharted: Golden Abyss"
+CHANNEL_CODE = "UGA1"
+# 2026-12-27: verified on real Wii U at 27.9-29.0 fps gameplay (0 crashes, 0 OOM, 150/150 shaders OK):
+# - C_TARGCOPY viewport/scissor fix in gfx_gx2.c fixed the 50% black right half of the title screen
+# - RECOMP_SRGB=1 fixed blown-out lighting; NATIV_GX2_WIN_KB=8 fixed stretched character skinning
+# - NATIV_GX2_SCALE=720:480 dropped present from 34-47 ms -> 0.2 ms (15-23 -> 28-29 fps)
+# - NATIV_WIIU_HOST_MB=236 + TEX_POOL_MB=64 + PVR_HALF=512 + EVICT_MS=2000 fixed guest/host OOM on level load
+CONVERTER = "experimental: 27.9-29.0 fps gameplay (sky/background artifacts)"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_GAME_OPT=-O3 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+RUN_ENV = "NATIV_FRAME_PACE=0 NATIV_CORE_OTHER=012 NATIV_WIIU_HOST_MB=240 NATIV_GX2_ARENA_MB=20 NATIV_GX2_VCACHE_MB=16 NATIV_GX2_VC_SAMPLES=4 NATIV_GX2_TEX_POOL_MB=56 NATIV_GX2_TEX_POOL_UNIT_KB=128 NATIV_GX2_PVR_HALF=512 NATIV_GX2_EVICT_MS=2000 NATIV_GX2_WIN_KB=8 NATIV_GX2_DCSTORE=1 NATIV_PRESENT_INFLIGHT=3 NATIV_USSE_FRAME_FAST=1 NATIV_NGS_NO_REVERB=1 RECOMP_NGS_NO_STAGES=1 RECOMP_NGS_LIMITER=0 RECOMP_GPU_F16=ultrafast RECOMP_SRGB=1 NATIV_GX2_SCALE=720:480 NATIV_GX2_VFETCH=0 NATIV_GX2_RGBA_TILE=1 NATIV_H264_RESERVE=1"

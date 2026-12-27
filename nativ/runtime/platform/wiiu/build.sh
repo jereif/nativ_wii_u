@@ -20,7 +20,7 @@ ELF2RPL="$DKP_POSIX/tools/bin/elf2rpl"
 GOPT=${NATIV_GAME_OPT:--O2}
 LTOF=""; LTOL=""; OBJN=obj_wiiu
 if [ "$GOPT" != "-O2" ]; then OBJN=${OBJN}_$(echo "$GOPT" | tr -cd 'a-zA-Z0-9'); fi
-if [ "${NATIV_LTO:-0}" = 1 ]; then LTOF="-flto=${NATIV_LTO_JOBS:-16} -fno-fat-lto-objects"; LTOL="-flto=${NATIV_LTO_JOBS:-16} $GOPT -flto-partition=balanced"; OBJN=${OBJN}_lto; fi
+if [ "${NATIV_LTO:-0}" = 1 ]; then LTOF="-flto=${NATIV_LTO_JOBS:-16} -fno-fat-lto-objects"; LTOL="-flto=${NATIV_LTO_JOBS:-16} $GOPT -ffp-contract=off -flto-partition=balanced"; OBJN=${OBJN}_lto; fi
 # NATIV_BOUNDS=1 (2026-12-03): every guest access checked against the window (rt.h RECOMP_WIIU_BOUNDS), its own objects
 if [ "${NATIV_BOUNDS:-0}" = 1 ]; then OBJN=${OBJN}_bounds; fi
 # NATIV_NO_SCALAR_FZ=1: direct VFP float ops without per-op noinline FZS calls (rt.h RECOMP_NO_SCALAR_FZ)

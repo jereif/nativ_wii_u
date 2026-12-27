@@ -149,7 +149,12 @@ static void h_save_data_save(Cpu *c) {
 		if (mode == 2) { mkdir(hp, 0755); continue; }   /* a directory */
 		int fd = open(hp, O_WRONLY | O_CREAT | (mode == 1 ? O_TRUNC : 0), 0644);
 		if (fd < 0) { fprintf(stderr, "    save %s (mode %u, %u bytes): host open failed: %s\n", path ? (char *)G(path) : "", mode, size, strerror(errno)); continue; }
-		if (buf && size) { gwatch_read_open(buf, size); pwrite(fd, G(buf), size, (off_t)off); }
+		if (buf && size) {
+			gwatch_read_open(buf, size);
+			void *tmp = malloc(size);
+			if (tmp) { memcpy(tmp, G(buf), size); pwrite(fd, tmp, size, (off_t)off); free(tmp); }
+			else { pwrite(fd, G(buf), size, (off_t)off); }
+		}
 		close(fd);
 		fprintf(stderr, "    save %s: %u bytes at %llu\n", path ? (char *)G(path) : "", size, (unsigned long long)off);
 	}

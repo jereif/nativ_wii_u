@@ -18,7 +18,7 @@ CHANNEL_CODE = "TWD1"
 CONVERTER = "tested: 14-15 fps, cámara lenta en partes pesadas | 14-15 fps, slow motion in heavy parts"
 VARIANT = "abi"
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
-BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_GAME_OPT=-O3 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
 # It reserves all the free memory it is told of as one CDRAM block: 160 MB (200 did not fit the Wii U; 112 was too little, a null store loading episode 1, on PC too: 2026-12-10)
 # 4 MB textures found no memory (characters drawn white): the texture pool, as Angry Birds Trilogy, and PVRTC textures of 512
 # and more at half size (PVR_HALF: decoded they are 4 MB; then the host ran dry in a shader translation), 2026-12-10
@@ -30,4 +30,5 @@ BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 
 # Decoded textures tiled (RGBA_TILE): the GPU took 57-102 ms a frame reading them linear, 2026-12-10.
 # The pool from 128 KB blocks (most textures, halved, are 256 KB to 1 MB) and 80 MB of it; the arena 24 MB: at 8 the graphics
 # thread waited 50-97 ms a frame for room in it, 2026-12-10
-RUN_ENV = "NATIV_CORE_OTHER=012 NATIV_GX2_ARENA_MB=48 NATIV_GX2_VCACHE_MB=1 NATIV_WIIU_HOST_MB=248 NATIV_FREE_MEM_MB=160 NATIV_GX2_TEX_POOL_MB=80 NATIV_GX2_TEX_POOL_UNIT_KB=128 NATIV_GX2_PVR_HALF=512 NATIV_GX2_EVICT_MS=2000 NATIV_GX2_RGBA_TILE=1 NATIV_GX2_SCALE=960:720 RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=2 NATIV_IO_STAT_CACHE=1"
+# 2026-12-27: VFETCH=0 (fixes 11 CafeGLSL R600 failures), SCALE=960:640 (present 0.2 ms), TEX_POOL_MB=64 + VCACHE_MB=20 (vertex packing 13.9->0.9 ms, 32+ MB free)
+RUN_ENV = "NATIV_CORE_OTHER=012 NATIV_GX2_ARENA_MB=48 NATIV_GX2_VCACHE_MB=20 NATIV_GX2_VC_SAMPLES=4 NATIV_WIIU_HOST_MB=248 NATIV_FREE_MEM_MB=160 NATIV_GX2_TEX_POOL_MB=64 NATIV_GX2_TEX_POOL_UNIT_KB=128 NATIV_GX2_PVR_HALF=512 NATIV_GX2_EVICT_MS=2000 NATIV_GX2_RGBA_TILE=1 NATIV_GX2_SCALE=960:640 RECOMP_CLOCK=fixed RECOMP_CLOCK_IDLE=2 NATIV_IO_STAT_CACHE=1 NATIV_FRAME_PACE=0 NATIV_GX2_VFETCH=0 NATIV_GX2_DCSTORE=1 NATIV_PRESENT_INFLIGHT=3 NATIV_USSE_FRAME_FAST=1 NATIV_NGS_NO_REVERB=1 RECOMP_NGS_NO_STAGES=1 RECOMP_GPU_F16=ultrafast"

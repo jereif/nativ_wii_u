@@ -20,7 +20,7 @@ CHANNEL_CODE = "MGS3"
 CONVERTER = "tested: llega al juego pero no es cómodo de jugar | reaches gameplay but is not comfortable to play"
 VARIANT = "abi"
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
-BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1 NATIV_HOT_O3=game_part11,game_part15,game_part16,game_part17"
 # On the console (2026-12-08): WIN_KB=8, as faces stretched with 2 KB windows. Memory: the video decoder's ~26 MB set aside
 # at the start (the cinematics with video need it), paid for with smaller guard zones; the game's own memory stays the same.
 # On the console (2026-12-08): WIN_KB=8, as faces stretched with 2 KB windows. Memory: the video decoder's ~26 MB set aside
@@ -28,4 +28,11 @@ BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 
 # ARENA_MB=56: in the jungle (~2100 draws a frame) the 40 MB arena made the graphics thread wait ~16 ms a frame. VFETCH
 # stays off: only 8% of the draws could use it, and it was slower.
 # NATIV_GX2_SCALE=768:640: the 3D pass (768x480) drawn at 640x400. Jungle: the GPU wait goes (2026-12-08); the user likes it on the GamePad
-RUN_ENV = "NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=8 NATIV_GX2_FETCH_SYNC=1 NATIV_CORE_OTHER=012 NATIV_WIIU_HOST_MB=268 NATIV_GX2_ARENA_MB=56 NATIV_WIIU_GUARD_MB=2 NATIV_H264_RESERVE=1 NATIV_GX2_SCALE=768:640"
+# NATIV_GX2_VCACHE_MB=24 NATIV_GX2_VC_SAMPLES=4: keeps vertex cache at 100% hit (1.0 ms, 0 memory low) while leaving headroom for ARENA_MB=88
+# NATIV_GX2_ARENA_MB=88: eliminates arena stalls from ~960 GPU vfetch raw stream copies/frame (0 memory low over 11.5 min)
+# NATIV_CORE_BPE=012: BPE Render Thread at CafeOS prio 16 across all cores (pinning to Core 1 alone hung boot; pinning Audio to Core 2 starved NGS to 0 updates/frame)
+# NATIV_NGS_NO_REVERB=1: skip NGS Freeverb room reverb (~3.7 ms/frame in jungle)
+# NATIV_GX2_VFETCH=1 NATIV_GX2_VF_MIN=16: GPU vertex fetch handles ~45-51% of jungle draws cleanly (2026-12-26)
+# NATIV_PRESENT_INFLIGHT=3 NATIV_GX2_DCSTORE=1: drops main thread present from 25-40 ms -> 0.3-0.4 ms with vfetch (14.7 fps steady at 2100 draws, peaks 16.9 fps)
+# NATIV_USSE_FRAME_FAST=1: skip redundant 64-byte prog_quick() hash when already verified this frame
+RUN_ENV = "NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=8 NATIV_GX2_FETCH_SYNC=1 NATIV_CORE_OTHER=012 NATIV_WIIU_HOST_MB=268 NATIV_GX2_ARENA_MB=88 NATIV_WIIU_GUARD_MB=2 NATIV_H264_RESERVE=1 NATIV_GX2_SCALE=768:640 NATIV_GX2_VCACHE_MB=24 NATIV_GX2_VC_SAMPLES=4 NATIV_CORE_BPE=012 NATIV_NGS_NO_REVERB=1 NATIV_GX2_VFETCH=1 NATIV_GX2_VF_MIN=16 NATIV_PRESENT_INFLIGHT=3 NATIV_GX2_DCSTORE=1 NATIV_USSE_FRAME_FAST=1"

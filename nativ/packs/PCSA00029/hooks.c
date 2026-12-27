@@ -799,7 +799,11 @@ static void uc_fade_filter(const UsseProgram *p, uint32_t prog, UsseDraw *d, int
  * level's instances past the game's own view and inside the drawn one that the set doesn't have (the same
  * sphere), so everything inside the game's frame stays the cutscene's.
  */
+#ifdef __WIIU__
+static uint32_t uc_strip_tab, uc_strip_shot;   /* Wii U elf2rpl does not support TLS relocations (types 70/72) */
+#else
 static __thread uint32_t uc_strip_tab, uc_strip_shot;   /* the level table being run for the strip, and the cutscene's */
+#endif
 static void uc_table_drawn(uint32_t tab);
 static uint64_t uc_sphere_key(const float *s) {   /* an instance's bounding sphere to 1 cm */
 	uint64_t k = 1469598103934665603ull;

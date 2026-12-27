@@ -237,6 +237,7 @@ void thr_add_ext(OSThread *t) { thr_add(t); }
 /* set once the screen is handed over to HOME, until it is back: WHBProcIsRunning can still return with ProcUIInForeground
  * saying yes, and one more step of GPU work went out after ProcUIDrawDoneRelease */
 static volatile int home_away;
+static volatile int gx2_owner_on, gx2_owner_ready, gx2_owner_run, gx2_owner_fg = 1, gx2_owner_busy;
 static uint32_t home_acquire(void *unused) {
 	extern volatile int gx2_screen_back;
 	gx2_screen_back = 1;
@@ -248,8 +249,35 @@ static uint32_t home_acquire(void *unused) {
 void __real_ProcUIDrawDoneRelease(void);
 void __wrap_ProcUIDrawDoneRelease(void) {
 	fprintf(stderr, "wiiu: HOME: handing the screen over\n");
-	__real_ProcUIDrawDoneRelease();
 	home_away = 1;
+	if (gx2_owner_on) {
+		for (int i = 0; i < 200 && gx2_owner_busy; i++) plat_sleep_ns(1000000);
+	}
+	__real_ProcUIDrawDoneRelease();
+}
+static void *gx2_owner_thread(void *unused) {
+	(void)unused;
+	extern void wiiu_present_init(void), gx2_backend_init(void);
+	extern int gx2_backend_step(int ms);
+	extern void wiiu_watchdog_tick(void);
+	fprintf(stderr, "wiiu: GX2 owner thread on core %u (prio 10)\n", (unsigned)OSGetCoreId());
+	wiiu_present_init();   /* (GX2 context belongs to this thread) */
+	gx2_backend_init();
+	__atomic_store_n(&gx2_owner_ready, 1, __ATOMIC_RELEASE);
+	uint64_t wd = plat_now_us(); int fg = 1;
+	while (__atomic_load_n(&gx2_owner_run, __ATOMIC_ACQUIRE)) {
+		if (!gx2_owner_fg || home_away) {
+			if (fg) { fg = 0; fprintf(stderr, "wiiu: in the background (HOME): drawing paused\n"); plat_wiiu_log_flush(); }
+			plat_sleep_ns(16000000); continue;
+		}
+		if (!fg) { fg = 1; fprintf(stderr, "wiiu: in the foreground again\n"); }
+		__atomic_store_n(&gx2_owner_busy, 1, __ATOMIC_RELEASE);
+		if (!home_away && gx2_owner_fg) gx2_backend_step(16);
+		__atomic_store_n(&gx2_owner_busy, 0, __ATOMIC_RELEASE);
+		const uint64_t now = plat_now_us();
+		if (now - wd > 10000000u) { wd = now; wiiu_watchdog_tick(); }
+	}
+	return 0;
 }
 void window_run(void *(*fn)(void *), void *arg) {
 	game_fn = fn; game_arg = arg;
@@ -257,9 +285,20 @@ void window_run(void *(*fn)(void *), void *arg) {
 	OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_ISI, crash_isi);
 	OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_PROGRAM, crash_prog);
 	extern void wiiu_present_init(void), wiiu_present_frame(void);
-	wiiu_present_init();   /* (GX2 on this thread: present_wiiu.c) */
 	const char *g = getenv("RECOMP_GFX"); const int soft = g && !strcmp(g, "soft");   /* RECOMP_GFX=soft: the software renderer, as before the GX2 backend */
-	if (!soft) { extern void gx2_backend_init(void); gx2_backend_init(); }
+	const char *gm = getenv("NATIV_GX2_MAIN_CORE");
+	const int sep_gx2 = !soft && gm && *gm;
+	if (sep_gx2) {
+		gx2_owner_on = 1; gx2_owner_run = 1; gx2_owner_fg = 1; gx2_owner_ready = 0;
+		const uint32_t gmask = wiiu_core_mask("NATIV_GX2_MAIN_CORE", 1u);
+		if (wiiu_thread_start_p(gx2_owner_thread, 0, 1024u << 10, gmask, 10)) {
+			fprintf(stderr, "wiiu: can't start the GX2 owner thread\n"); return;
+		}
+		while (!__atomic_load_n(&gx2_owner_ready, __ATOMIC_ACQUIRE)) plat_sleep_ns(1000000);
+	} else {
+		wiiu_present_init();   /* (GX2 on this thread: present_wiiu.c) */
+		if (!soft) { extern void gx2_backend_init(void); gx2_backend_init(); }
+	}
 	ProcUIRegisterCallback(PROCUI_CALLBACK_ACQUIRE, home_acquire, 0, 150);
 	{ const char *e = getenv("NATIV_AUDIO_OFF"); if (!(e && *e == '1')) { extern void audio_wiiu_init(void); audio_wiiu_init(); } }   /* (AX on this thread, core 1: audio_wiiu.c) */
 	/* (the guest's main thread: the deepest recompiled frames; core 0 to itself, prio 12 above Render's 16 so Render only uses core 0 when main blocks) */
@@ -270,7 +309,14 @@ void window_run(void *(*fn)(void *), void *arg) {
 	extern void wiiu_watchdog_tick(void);
 	if (soft)
 		for (unsigned k = 1; WHBProcIsRunning(); k++) { wiiu_present_frame(); plat_sleep_ns(15000000); if (k % 600 == 0) wiiu_watchdog_tick(); }   /* (the software renderer: ~60 presents a second; the watchdog every ~10 s) */
-	else {   /* the GX2 backend (gfx_gx2.c): this thread runs its queue, presenting as the game flips */
+	else if (sep_gx2) {
+		while (WHBProcIsRunning()) {
+			gx2_owner_fg = ProcUIInForeground() && !home_away;
+			plat_sleep_ns(16000000);
+		}
+		__atomic_store_n(&gx2_owner_run, 0, __ATOMIC_RELEASE);
+		for (int i = 0; i < 200 && gx2_owner_busy; i++) plat_sleep_ns(1000000);
+	} else {   /* the GX2 backend (gfx_gx2.c): this thread runs its queue, presenting as the game flips */
 		extern int gx2_backend_step(int ms);
 		uint64_t wd = plat_now_us();
 		uint64_t lf = plat_now_us(); int fg = 1;
