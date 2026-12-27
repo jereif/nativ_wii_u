@@ -17,26 +17,27 @@ Todas las optimizaciones fueron medidas y verificadas en consola real usando **G
 
 ---
 
-## Estado por juego (consola real, 11/12/2026)
+## Estado por juego (consola real, 27/12/2026)
 
 Todos los juegos se instalan como **canal de Wii U** (WUP) desde el menú de la consola.
 
 | Juego | Estado | Fps |
 |---|---|---|
-| **God of War II** (`PCSF00438`) | Jugable (un canal propio, con solo sus datos) | 24–30 fps normal, 16–22 en combates pesados |
+| **God of War II** (`PCSF00438`) | Jugable (un canal propio, con solo sus datos; 854×480) | 27–30 fps normal, 17–21 en combates pesados |
 | **God of War** (`PCSF00438-gow1`) | Jugable (un canal propio: la colección se divide en dos) | 17–30 fps |
 | **Persona 4 Golden** (`PCSE00120`) | Jugable, lento en 3D | 30 fps en menús, 11–26 fps en 3D |
-| **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Llega al juego, **no es cómodo de jugar** | ~12 fps en la selva |
+| **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Llega al juego, **no es cómodo de jugar** | 14.7–16.9 fps en la selva |
 | **Hotline Miami** (`PCSE00249`) | Jugable | 30 fps |
 | **Angry Birds Trilogy** (`PCSE00322`) | Jugable en parte (menús, táctil y niveles andan, faltan algunos pájaros en las jaulas — un error del recompilador, también en PC) | 30 fps |
-| **The Walking Dead** (`PCSE00316`) | Jugable (en las partes pesadas va en cámara lenta, así las decisiones conservan su tiempo) | 14-15 fps |
+| **The Walking Dead** (`PCSE00316`) | Jugable (en las partes pesadas va en cámara lenta, así las decisiones conservan su tiempo) | 14.3–19.1 fps |
+| **Uncharted: Golden Abyss** (`PCSA00029`) | **Experimental**: arranca, guarda y se ve en pantalla completa; iluminación oscura / artefactos HDR y de fondo en escenas pesadas | 27.9–29.0 fps zonas livianas, 12.4–18.1 fps escenas pesadas |
 | **Mortal Kombat** (`PCSE00023`) | **Inestable**, pendiente de arreglar: los personajes desaparecen al atacar, faltan o se ven negras partes del escenario y los efectos de sonido suenan muy agudos | 35–49 fps en las peleas |
 
 De cada juego se probaron solo algunas partes; ninguno se probó de principio a fin.
 
-**Para convertir tu copia de uno de estos juegos** (salvo Mortal Kombat) en un canal de Wii U, usá el [conversor con ventana](#convertir-tus-juegos-conversor-con-ventana).
+**Para convertir tu copia de uno de estos juegos** (salvo Mortal Kombat y Uncharted) en un canal de Wii U, usá el [conversor con ventana](#convertir-tus-juegos-conversor-con-ventana).
 
-**Es muy probable que los juegos 3D pesados y los ports no oficiales no lleguen a funcionar en la Wii U.** Metal Gear Solid 3 ya se queda cerca de 12 fps en la selva, así que no se espera que juegos 3D más grandes, como Uncharted, sean jugables. Los ports no oficiales y de fans (por ejemplo el cargador de Android de GTA San Andreas o el port de Unity de Hollow Knight, cuyo código es demasiado grande) no encajan con este recompilador ni con la memoria de la consola. Los mejores candidatos son juegos más livianos, sobre todo 2D o 3D simple.
+**Es muy probable que los juegos 3D pesados y los ports no oficiales no funcionen bien en la Wii U.** Los ports no oficiales y de fans (por ejemplo el cargador de Android de GTA San Andreas o el port de Unity de Hollow Knight, cuyo código es demasiado grande) no encajan con este recompilador ni con la memoria de la consola. Los mejores candidatos son juegos más livianos, sobre todo 2D o 3D simple.
 
 ---
 
@@ -94,6 +95,12 @@ En CafeOS un número menor indica mayor prioridad y `NATIV_QUANTUM=0` evita cuel
 - **Reloj fijo que cuenta desde el arranque (`RECOMP_CLOCK_IDLE=2`, `display.c`):** como `=1`, pero el tiempo de carga también cuenta; con `=1` *The Walking Dead* se quedaba en la pantalla de inicio.
 - **Trofeos sin ID de comunicación (`trophy.c`):** si el juego no lo pasa, se toma la única carpeta de `sce_sys/trophy` (*Zero Escape* fallaba con "error al instalar trofeos").
 - **Bloqueo por consola (`console_lock_wiiu.c`):** los canales del conversor arrancan solo en la consola de su `otp.bin` (ver [Convertir tus juegos](#convertir-tus-juegos-conversor-con-ventana)).
+- **Optimizaciones adicionales de runtime y GX2 (fines de diciembre de 2026):**
+  - Cachés directos para texturas (`tex_fast[256]`), samplers (`scache[64]`) y shaders (`sfast[2][64]`), expulsión de entradas viejas cuando el caché de vértices/índices alcanza su límite en bytes (`vc_full`) y `win_copy_src()` desenrollado (`gfx_gx2.c`).
+  - Corrección de viewport/scissor en `C_TARGCOPY` y soporte de *cube maps* de 6 caras *tiled* (`GX2_TILE_MODE_TILED_1D_THIN1` mediante `tile32()`, `gfx_gx2.c`).
+  - Listas de parches salientes O(1) en `route()`, `play_granule()` lineal rápido en registros y `NATIV_NGS_NO_REVERB=1` opt-in (`ngs.c`).
+  - Copias rápidas `LE32` y tablas LUT en `gfx_vertex_pack_range` (`gfx_soft.c`), `NATIV_USSE_FRAME_FAST=1` opt-in (`usse.c`) y `NATIV_GX2_FRAMEBLEND=1` opt-in (`present_wiiu.c`).
+  - Interruptores opt-in de afinidad de cores `NATIV_CORE_PARTICLE` y `NATIV_CORE_BPE` (`kernel.c`).
 
 ---
 
@@ -115,32 +122,7 @@ La Wii U cuenta con un **IBM PowerPC 750CL tri-core (Espresso) a 1.24 GHz**, arq
    - Mediciones posteriores (08/12/2026): en los combates lentos el freno es el **hilo principal del propio juego** (la lógica traducida); el hilo gráfico está libre cerca de la mitad del frame.
 2. **Qué esperar en otros juegos de PS Vita:**
    - Todas las optimizaciones del recompilador, runtime, audio y GX2 **se heredan automáticamente para cualquier otro título**.
-   - Depende del juego. Las escenas livianas (menús, 2D, unos cientos de draws) van a 30 fps; el 3D pesado no (ver MGS3 más abajo). Antes de optimizar un juego conviene mirar qué hilo lo frena.
-
----
-
-## Notas sobre *Metal Gear Solid 3* (`PCSE00020`)
-
-- **Tamaño del código:** unos 10 MB de código ARM, ~87 MB de `.text` ya traducido. Pasados los 32 MB el programa abortaba al arrancar por dónde ubicaba el enlazador un salto largo; `NATIV_BIG_TEXT=1` en `build.sh` corrige el orden.
-- **Canal:** un canal admite mucho más que los 32 MB de código de un programa abierto desde la SD (ahí fallaba con el error 160-2200).
-- **La memoria** queda muy justa; el `RUN_ENV` del pack explica cada ajuste.
-- **Rendimiento:** en las vistas pesadas de la selva (~2.300 draws por frame) va a ~12 fps; el original apunta a unos 30 en Vita.
-- Una vez se colgó al cargar, antes del menú, y no volvió a pasar al abrirlo de nuevo; no se sabe la causa.
-
----
-
-## Hallazgos en *Persona 4 Golden* (`PCSE00120`)
-
-Probado en hardware real como segundo título (16,132 funciones, ~1.22M instrucciones ARM):
-
-- **Rendimiento:** **30 fps** en menús y escenas livianas; en las zonas 3D, aproximadamente **11–26 fps** según la escena (frenan tanto la CPU como la GPU). Con menos fps los personajes además se mueven más lento. El pack dibuja la parte 3D a 512 píxeles de ancho (`NATIV_GX2_SCALE=840:512`).
-- **Límite de 32 MB en `.text` (`abort called` al arrancar):**
-  - En C (`-O2`/`-Os` + LTO), el `.text` alcanzó **38.7 MB**, superando el límite de ~32 MB de PowerPC/CafeOS.
-  - Se resolvió usando `--ppc-asm` (bajando `.text` a **31.96 MB**) y separando el compilador de shaders (`SPIRV-Cross` + `CafeGLSL`) a una librería dinámica aparte (**`nativ_shaders.rpl`**, en `sd:/wiiu/libs/`). Como canal ese límite ya no existe, pero el pack conserva la forma en que se probó.
-- **Presión de RAM (MEM2):** P4G reserva **495 MiB** de *guest heap* + **40 MB** de arena GX2; el bloque contiguo libre cae a **4–8 MB**, por lo que `gfx_gx2.c` reduce automáticamente el presupuesto de cachés de vértices/índices de 24 MB a **5–6 MB**.
-- **Videos MP4 (`SceMp4`):** se reproducen con los videos convertidos por el script de más abajo.
-- **Texto dinámico en menús (`P4`/`P8`/`U8`):** el muestreo parcial de texturas (`tex_sig`) no siempre detectaba glifos nuevos escritos en el atlas de fuente; se agregó `NATIV_GX2_TEX_FULL_PAL=1` en `gfx_gx2.c` para hashear cada byte de texturas paletizadas/U8.
-- **Compilación de shaders en tiempo real:** al entrar por primera vez a escenas 3D nuevas, compilar ~15 shaders seguidos toma ~0.3–0.9 s por shader hasta quedar guardados en `sd:/nativ/cache/PCSE00120/`.
+   - Depende del juego. Las escenas livianas (menús, 2D, unos cientos de draws) van a 30 fps; el 3D pesado no. Antes de optimizar un juego conviene mirar qué hilo lo frena.
 
 ---
 
@@ -283,6 +265,7 @@ Los logs se guardan automáticamente en `nativ-wiiu/build/log_udp_<MMDD_HHMMSS>.
 - **[utsnik / mario-wiiu-ports](https://github.com/utsnik/mario-wiiu-ports):** shaders Latte ensamblados y registros GX2 usados en `present_shader.h` (`gx2_shader_pack.h`), además de la referencia de slots de pixel shader en `present_wiiu.c`.
 - **[Exzap / CafeGLSL](https://github.com/Exzap/CafeGLSL):** compilador de shaders GLSL → GX2/Latte en consola (`libcafeglsl.a`) usado para compilar en tiempo de ejecución los shaders traducidos.
 - **[J-Glitch2502 / 3dii-u](https://github.com/J-Glitch2502/3dii-u):** referencia para alimentar las voces AX (`sndcore2`) mediante ring buffers (`audio_wiiu.c`), patrones de sincronización en WUT (`sync_wiiu.c`) y logging por red.
+- **[Nikita56792 / switch-wiiu-recomp](https://github.com/Nikita56792/switch-wiiu-recomp):** referencia para técnicas de recompilación estática en Wii U y optimizaciones GX2.
 - **[wiiu-env / libmocha](https://github.com/wiiu-env/libmocha):** lectura del OTP de la consola mediante Mocha de Aroma, para el bloqueo por consola de los canales convertidos (LGPL-3.0).
 - **Antigravity (Google DeepMind AI):** asistencia técnica en optimización de Core 0/1/2, GX2, audio AX, backend PowerPC ASM, perfilado en hardware real, soporte inicial y documentación.
 - **Claude (Anthropic, mediante Claude Code):** asistencia en nuevas optimizaciones para Wii U, puesta en marcha de God of War 1, Metal Gear Solid 3, Hotline Miami, Angry Birds Trilogy y The Walking Dead, canales (WUP), el conversor con ventana, el bloqueo por consola y documentación.
