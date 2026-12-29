@@ -17,21 +17,21 @@ All optimizations were benchmarked and verified on real console hardware using *
 
 ---
 
-## Status by game (real hardware, 2026-12-27)
+## Status by game (real hardware, 2026-12-29)
 
 Every game is installed as a **Wii U channel** (WUP) from the console's menu.
 
 | Game | State | Frame rate |
 |---|---|---|
 | **God of War II** (`PCSF00438`) | Playable (its own channel, with only its own data; 854×480) | 27–30 fps normal, 17–21 heavy fights |
-| **God of War** (`PCSF00438-gow1`) | Playable (its own channel: the collection is split in two) | 17–30 fps |
+| **God of War** (`PCSF00438-gow1`) | Playable (its own channel: the collection is split in two; 854×480, NGS voice stages on) | 28.4 fps avg (29.2 median, 21–30 fps) |
 | **Persona 4 Golden** (`PCSE00120`) | Playable, slow in 3D | 30 fps menus, 11–26 fps in 3D |
 | **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Reaches gameplay, **not comfortable to play** | 14.7–16.9 fps in the jungle |
 | **Hotline Miami** (`PCSE00249`) | Playable | 30 fps |
 | **Angry Birds Trilogy** (`PCSE00322`) | Partly playable (menus, touch and levels work, some birds in cages are missing — a recompiler bug, the PC build too) | 30 fps |
 | **The Walking Dead** (`PCSE00316`) | Playable (slow parts run in slow motion so choices keep their full time) | 14.3–19.1 fps |
 | **Uncharted: Golden Abyss** (`PCSA00029`) | **Experimental**: boots, saves, renders full screen; dark lighting / HDR & background artifacts in heavy areas | 27.9–29.0 fps light areas, 12.4–18.1 fps heavy scenes |
-| **Mortal Kombat** (`PCSE00023`) | **Unstable**, pending fixes: fighters vanish during attacks, parts of stages missing or black, sound effects too high-pitched | 35–49 fps in fights |
+| **Mortal Kombat** (`PCSE00023`) | **Unstable**: dedicated texture pool fixed the 4,892 out-of-memory texture drops (`0` `memory low`), but intermittent graphical glitches (corrupted frame/exploding vertices) and high-frequency static/hiss on combat sound effects remain (voices sound normal); first-time shader compiles pause 1–3 s | 40–44 fps in fights (up to 46 fps) |
 
 Only parts of each game have been played; none has been tested from start to finish.
 

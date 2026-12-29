@@ -17,21 +17,21 @@ Todas las optimizaciones fueron medidas y verificadas en consola real usando **G
 
 ---
 
-## Estado por juego (consola real, 27/12/2026)
+## Estado por juego (consola real, 29/12/2026)
 
 Todos los juegos se instalan como **canal de Wii U** (WUP) desde el menú de la consola.
 
 | Juego | Estado | Fps |
 |---|---|---|
 | **God of War II** (`PCSF00438`) | Jugable (un canal propio, con solo sus datos; 854×480) | 27–30 fps normal, 17–21 en combates pesados |
-| **God of War** (`PCSF00438-gow1`) | Jugable (un canal propio: la colección se divide en dos) | 17–30 fps |
+| **God of War** (`PCSF00438-gow1`) | Jugable (un canal propio: la colección se divide en dos; 854×480, *stages* de NGS activos) | 28.4 fps prom. (29.2 mediana, 21–30 fps) |
 | **Persona 4 Golden** (`PCSE00120`) | Jugable, lento en 3D | 30 fps en menús, 11–26 fps en 3D |
 | **Metal Gear Solid 3** (`PCSE00020`, HD Collection) | Llega al juego, **no es cómodo de jugar** | 14.7–16.9 fps en la selva |
 | **Hotline Miami** (`PCSE00249`) | Jugable | 30 fps |
 | **Angry Birds Trilogy** (`PCSE00322`) | Jugable en parte (menús, táctil y niveles andan, faltan algunos pájaros en las jaulas — un error del recompilador, también en PC) | 30 fps |
 | **The Walking Dead** (`PCSE00316`) | Jugable (en las partes pesadas va en cámara lenta, así las decisiones conservan su tiempo) | 14.3–19.1 fps |
 | **Uncharted: Golden Abyss** (`PCSA00029`) | **Experimental**: arranca, guarda y se ve en pantalla completa; iluminación oscura / artefactos HDR y de fondo en escenas pesadas | 27.9–29.0 fps zonas livianas, 12.4–18.1 fps escenas pesadas |
-| **Mortal Kombat** (`PCSE00023`) | **Inestable**, pendiente de arreglar: los personajes desaparecen al atacar, faltan o se ven negras partes del escenario y los efectos de sonido suenan muy agudos | 35–49 fps en las peleas |
+| **Mortal Kombat** (`PCSE00023`) | **Inestable**: el pool dedicado de texturas eliminó las 4,892 texturas sin memoria (`0` `memory low`), pero siguen apareciendo fallos gráficos intermitentes (imagen corrupta/vértices explotando) y estática de alta frecuencia en los efectos de combate (las voces suenan bien); primera compilación de shaders congela 1–3 s | 40–44 fps en peleas (picos de 46 fps) |
 
 De cada juego se probaron solo algunas partes; ninguno se probó de principio a fin.
 

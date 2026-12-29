@@ -1,6 +1,7 @@
 # Mortal Kombat (PCSE00023, Unreal Engine 3): started from the pack packs.py generate made, then edited by hand.
-# UNSTABLE, left for later (2026-12-08): graphics errors (fighters vanish on an attack, parts of a stage missing or black; second fight on, long session) and sound effects too high-pitched.
-# No hooks. On the console: fights at 35-49 fps, TV and GamePad. ARENA_MB=24: the free block fell to 2 MB with 40, and the arena never waited.
+# UNSTABLE, left for later (2026-12-29): dedicated texture pool fixed the 4,892 out-of-memory texture drops (0 memory low, 40-44 fps in fights),
+# but intermittent graphical glitches (corrupted frame / exploding vertices) and high-frequency static/hiss on combat SFX remain (voices sound normal).
+# No hooks. On the console: fights at 40-44 fps (up to 46 fps), TV and GamePad. ARENA_MB=32 cut main-thread arena wait from 5.3 ms to 1.2 ms.
 NAME = "Mortal Kombat"
 TIER = "experimental"
 MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libscemp4"
@@ -20,4 +21,4 @@ CHANNEL_CODE = "MK09"
 VARIANT = "abi"
 RECOMP_FLAGS = "--abi-calls --abi-indirect"
 BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
-RUN_ENV = "NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=8 NATIV_GX2_FETCH_SYNC=1 NATIV_CORE_OTHER=012 NATIV_WIIU_HOST_MB=252 NATIV_GX2_ARENA_MB=24 NATIV_WIIU_GUARD_MB=2 NATIV_H264_RESERVE=1"
+RUN_ENV = "NATIV_FRAME_PACE=0 NATIV_GX2_WIN_KB=8 NATIV_GX2_FETCH_SYNC=1 NATIV_CORE_OTHER=012 NATIV_WIIU_HOST_MB=252 NATIV_GX2_ARENA_MB=32 NATIV_WIIU_GUARD_MB=2 NATIV_H264_RESERVE=1 NATIV_GX2_TEX_POOL_MB=56 NATIV_GX2_TEX_POOL_UNIT_KB=128 NATIV_GX2_VCACHE_MB=16 NATIV_GX2_VC_SAMPLES=4 NATIV_GX2_PVR_HALF=512 NATIV_GX2_EVICT_MS=2000 NATIV_GX2_DCSTORE=1 NATIV_PRESENT_INFLIGHT=3"
