@@ -32,10 +32,11 @@ Todos los juegos se instalan como **canal de Wii U** (WUP) desde el menú de la 
 | **The Walking Dead** (`PCSE00316`) | Jugable (en las partes pesadas va en cámara lenta, así las decisiones conservan su tiempo) | 14.3–19.1 fps |
 | **Uncharted: Golden Abyss** (`PCSA00029`) | **Experimental**: arranca, guarda y se ve en pantalla completa; iluminación oscura / artefactos HDR y de fondo en escenas pesadas | 27.9–29.0 fps zonas livianas, 12.4–18.1 fps escenas pesadas |
 | **Mortal Kombat** (`PCSE00023`) | **Inestable**: el pool dedicado de texturas eliminó las 4,892 texturas sin memoria (`0` `memory low`), pero siguen apareciendo fallos gráficos intermitentes (imagen corrupta/vértices explotando) y estática de alta frecuencia en los efectos de combate (las voces suenan bien); primera compilación de shaders congela 1–3 s | 40–44 fps en peleas (picos de 46 fps) |
+| **Resident Evil: Revelations 2** (`PCSE00608`) | **Experimental**: llega al menú principal (`74/74` shaders, `0` `memory low`), el menú se ve blanqueado/texto invertido, y `avPlayer Controller` agota el *guest heap* al abrir `main_menu_00.mp4` | 29.5–30 fps logos, 17–25 fps menú |
 
 De cada juego se probaron solo algunas partes; ninguno se probó de principio a fin.
 
-**Para convertir tu copia de uno de estos juegos** (salvo Mortal Kombat y Uncharted) en un canal de Wii U, usá el [conversor con ventana](#convertir-tus-juegos-conversor-con-ventana).
+**Para convertir tu copia de uno de estos juegos** (salvo Mortal Kombat, Uncharted y Resident Evil: Revelations 2) en un canal de Wii U, usá el [conversor con ventana](#convertir-tus-juegos-conversor-con-ventana).
 
 **Es muy probable que los juegos 3D pesados y los ports no oficiales no funcionen bien en la Wii U.** Los ports no oficiales y de fans (por ejemplo el cargador de Android de GTA San Andreas o el port de Unity de Hollow Knight, cuyo código es demasiado grande) no encajan con este recompilador ni con la memoria de la consola. Los mejores candidatos son juegos más livianos, sobre todo 2D o 3D simple.
 

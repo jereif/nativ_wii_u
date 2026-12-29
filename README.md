@@ -32,10 +32,11 @@ Every game is installed as a **Wii U channel** (WUP) from the console's menu.
 | **The Walking Dead** (`PCSE00316`) | Playable (slow parts run in slow motion so choices keep their full time) | 14.3–19.1 fps |
 | **Uncharted: Golden Abyss** (`PCSA00029`) | **Experimental**: boots, saves, renders full screen; dark lighting / HDR & background artifacts in heavy areas | 27.9–29.0 fps light areas, 12.4–18.1 fps heavy scenes |
 | **Mortal Kombat** (`PCSE00023`) | **Unstable**: dedicated texture pool fixed the 4,892 out-of-memory texture drops (`0` `memory low`), but intermittent graphical glitches (corrupted frame/exploding vertices) and high-frequency static/hiss on combat sound effects remain (voices sound normal); first-time shader compiles pause 1–3 s | 40–44 fps in fights (up to 46 fps) |
+| **Resident Evil: Revelations 2** (`PCSE00608`) | **Experimental**: reaches the main menu (`74/74` shaders, `0` `memory low`), menu renders washed out/inverted text, and `avPlayer Controller` exhausts the guest heap opening `main_menu_00.mp4` | 29.5–30 fps logos, 17–25 fps menu |
 
 Only parts of each game have been played; none has been tested from start to finish.
 
-**To turn your copy of one of these games** (except Mortal Kombat and Uncharted) into a Wii U channel, use the [converter with a window](#converting-your-games-converter-with-a-window).
+**To turn your copy of one of these games** (except Mortal Kombat, Uncharted and Resident Evil: Revelations 2) into a Wii U channel, use the [converter with a window](#converting-your-games-converter-with-a-window).
 
 **Heavy 3D games and unofficial ports will most likely not work well on the Wii U.** Unofficial ports and fan ports (for example the Android loader for GTA San Andreas, or the Unity port of Hollow Knight, whose code is far too large) do not fit this recompiler or the console's memory. The best candidates are lighter games, mostly 2D or simple 3D.
 

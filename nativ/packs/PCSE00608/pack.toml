@@ -1,0 +1,21 @@
+# Resident Evil: Revelations 2 (PCSE00608, MT Framework): experimental Wii U bring-up (2026-12-29).
+# Reaches the main menu (74/74 shaders, 0 failed, 0 memory low, 29.5-30 fps logos / 17-25 fps menu).
+# Known issues: menu renders washed out/inverted text (bloom/RT UV), and avPlayer Controller exhausts
+# the guest heap (PHYCONT_NC_RW 0xd808060) when opening main_menu_00.mp4.
+NAME = "Resident Evil: Revelations 2"
+TIER = "experimental"
+MODULES = "libc libgxm_es4 libgpu_es4 libfios2 libscemp4 libsceavplayer"
+
+[versions."1.00"]
+sha256 = "19a956a1cbd5b6cfa8d54d87d5c0774aeeac9d4ee1cb7142d4350222f8acab6d"
+status = "supported"
+
+[wiiu]
+APP = "rer2"
+CHANNEL_ID = "0005000010524532"
+CHANNEL_NAME = "Resident Evil Rev 2"
+CHANNEL_CODE = "RER2"
+VARIANT = "abi"
+RECOMP_FLAGS = "--abi-calls --abi-indirect"
+BUILD_ENV = "NATIV_BIG_TEXT=1 NATIV_LTO=1 NATIV_LTO_JOBS=8 NATIV_NO_SCALAR_FZ=1 NATIV_FAST_FZF=1"
+RUN_ENV = "NATIV_FRAME_PACE=0 NATIV_CORE_OTHER=012 NATIV_WIIU_HOST_MB=208 NATIV_GX2_ARENA_MB=20 NATIV_GX2_VCACHE_MB=12 NATIV_GX2_VC_SAMPLES=4 NATIV_GX2_TEX_POOL_MB=32 NATIV_GX2_TEX_POOL_UNIT_KB=128 NATIV_GX2_PVR_HALF=512 NATIV_GX2_EVICT_MS=2000 NATIV_GX2_WIN_KB=8 NATIV_GX2_DCSTORE=1 NATIV_PRESENT_INFLIGHT=3 NATIV_H264_RESERVE=1"
