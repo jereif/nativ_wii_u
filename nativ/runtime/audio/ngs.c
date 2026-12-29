@@ -1180,7 +1180,7 @@ static float env_advance(Voice *v, uint32_t pp, float ms) {
 	#undef EP_AMP
 	#undef EP_CURVE
 }
-static int stages_off(void) { static int v = -1; if (v < 0) v = getenv("RECOMP_NGS_NO_STAGES") != 0; return v; }
+static int stages_off(void) { static int v = -1; if (v < 0) { const char *e = getenv("RECOMP_NGS_NO_STAGES"); v = e && strcmp(e, "0") != 0; } return v; }
 static void voice_stages(Voice *v, float *buf, uint32_t gn) {
 	if (stages_off()) return;
 	int m = stage_module(v, ENV_ID);
