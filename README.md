@@ -207,10 +207,15 @@ Values: `spanish`, `english_us`, `english_gb`, `french`, `german`, `italian`, `p
   ```
 
 ### Step 1: Import, Analyze, and Recompile a Vita Game
-Place or import your decrypted title into `nativ/dump/decrypted/<TITLE_ID>/`, then run:
+Decrypt the Vita firmware (once) and your NoNpDrm game dump (or convert FAGDec SELFs with `fself2elf.py`), then import, analyze, and recompile for Wii U:
 ```sh
-# 1. Convert FAGDec SELFs to ELFs (if not already .elf)
-python nativ/decrypt/fself2elf.py <input_self_dir> nativ/dump/decrypted/<TITLE_ID>/elf
+# 1a. Decrypt the Vita firmware (first time only)
+python nativ/pipeline/vitarecomp.py firmware <PSVUPDAT.PUP>
+
+# 1b. Decrypt a NoNpDrm game dump (use --license if it is not inside sce_sys/package/work.bin)
+python nativ/pipeline/vitarecomp.py add <game_folder> --no-build --license <work.bin|.rif>
+#     (or convert FAGDec SELFs to ELFs if not already decrypted/elf:)
+#     python nativ/decrypt/fself2elf.py <input_self_dir> nativ/dump/decrypted/<TITLE_ID>/elf
 
 # 2. Analyze + recompile + generate .img memory images for Wii U
 NATIV_TARGET=wiiu python nativ/pipeline/vitarecomp.py import <TITLE_ID>
