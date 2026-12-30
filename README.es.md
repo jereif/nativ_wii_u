@@ -1,4 +1,4 @@
-# Project Nativ — Wii U Port & Optimizations
+# Project Nativ — Wii U
 
 [English](README.md) | **Español**
 
@@ -111,19 +111,6 @@ Para documentar lo probado en hardware real y evitar repetir trabajo:
 - **Backend PowerPC ASM 1-a-1 (`--ppc-asm`, `ppc_emit.py`, `ppc_trampoline.S`):** tradujo 8,168 funciones (~408k instrucciones) y corrió 3,600+ frames sin crashes, pero rindió **12.6 fps** frente a **16.6–19.5 fps** de GCC `-O2 -flto`. En un CPU *in-order* como el PPC 750, sin un planificador de instrucciones, asignador de FPRs e inlining entre funciones, GCC + LTO supera ampliamente al ASM 1-a-1.
 - **Espresso Paired-Singles en C (`NATIV_WIIU_PS=1`):** funcionó sin errores en hardware real, pero empató / perdió ~1 ms porque tomar `&V.d[k]` fuerza `VfpRegs` a stack y rompe el registro-a-registro en FPRs que GCC logra en C puro.
 - **Vértices leídos por la GPU (`NATIV_GX2_VFETCH=1`):** apagado por defecto. Usado en todos los dibujos produce errores gráficos en consola; limitado a las mallas grandes (`NATIV_GX2_VF_MIN`) funciona y está activado en los packs de God of War. En MGS3 no hizo diferencia y queda apagado.
-
----
-
-## Límites Reales de la Wii U (Espresso + Latte)
-
-La Wii U cuenta con un **IBM PowerPC 750CL tri-core (Espresso) a 1.24 GHz**, arquitectura **in-order**, sin SIMD de 128 bits (solo Paired-Singles de 64 bits) y con latencias estrictas de cache/pipeline.
-
-1. **Por qué *God of War II* toca techo en ~15–24 fps en combate pesado:**
-   - El port de PS Vita de *God of War Collection* ya corría a ~20–30 fps en la propia PS Vita porque emite **700–950 draw calls**, **120k–150k triángulos** y hasta **20,000 vértices dinámicos** por frame.
-   - Mediciones posteriores (08/12/2026): en los combates lentos el freno es el **hilo principal del propio juego** (la lógica traducida); el hilo gráfico está libre cerca de la mitad del frame.
-2. **Qué esperar en otros juegos de PS Vita:**
-   - Todas las optimizaciones del recompilador, runtime, audio y GX2 **se heredan automáticamente para cualquier otro título**.
-   - Depende del juego. Las escenas livianas (menús, 2D, unos cientos de draws) van a 30 fps; el 3D pesado no. Antes de optimizar un juego conviene mirar qué hilo lo frena.
 
 ---
 

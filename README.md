@@ -1,4 +1,4 @@
-# Project Nativ — Wii U Port & Optimizations
+# Project Nativ — Wii U
 
 **English** | [Español](README.es.md)
 
@@ -111,19 +111,6 @@ Documented from real-hardware testing to avoid repeating dead ends:
 - **1-to-1 PowerPC ASM backend (`--ppc-asm`, `ppc_emit.py`, `ppc_trampoline.S`):** emitted 8,168 functions (~408k insns) and ran 3,600+ frames with 0 crashes, but scored **12.6 fps** vs **16.6–19.5 fps** on GCC `-O2 -flto`. On an in-order CPU like PPC 750, without instruction scheduling, FPR allocation, and cross-function inlining, GCC + LTO beats 1-to-1 ASM.
 - **Espresso Paired-Singles in C (`NATIV_WIIU_PS=1`):** ran cleanly on real hardware, but tied / lost ~1 ms because taking `&V.d[k]` forces `VfpRegs` onto the stack and breaks register-to-register FPR usage.
 - **GPU vertex fetch (`NATIV_GX2_VFETCH=1`):** off by default. Used for every draw it glitches on real hardware; limited to big meshes (`NATIV_GX2_VF_MIN`) it works and is enabled in the God of War packs. In MGS3 it made no real difference and stays off.
-
----
-
-## Real Wii U Hardware Limits (Espresso + Latte)
-
-The Wii U features a **tri-core IBM PowerPC 750CL (Espresso) at 1.24 GHz**, **in-order** execution, no 128-bit SIMD (64-bit Paired-Singles only), and strict cache/pipeline latencies.
-
-1. **Why *God of War II* tops out at ~15–24 fps in heavy combat:**
-   - The PS Vita port of *God of War Collection* already ran at ~20–30 fps on Vita itself because it emits **700–950 draw calls**, **120k–150k triangles**, and up to **20,000 dynamic vertices** per frame.
-   - Later measurements (2026-12-08): in the slow fights the limit is the **game's own main thread** (the translated game logic); the graphics thread is idle about half of the frame there.
-2. **What to expect in other PS Vita games:**
-   - All recompiler, runtime, audio, and GX2 optimizations **carry over automatically to any other title**.
-   - It depends on the game. Light scenes (menus, 2D, a few hundred draws) hold 30 fps; heavy 3D does not. Check which thread limits a game before optimising it.
 
 ---
 
